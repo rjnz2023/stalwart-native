@@ -19,12 +19,20 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
     g++-x86-64-linux-gnu binutils-x86-64-linux-gnu
 RUN rustup target add "$(cat /target.txt)"
 COPY --from=planner /recipe.json /recipe.json
-RUN RUSTFLAGS="$(cat /flags.txt)" cargo chef cook --target "$(cat /target.txt)" --release --no-default-features --features "sqlite postgres mysql rocks foundationdb s3 redis keep azure nats enterprise exchange" --recipe-path /recipe.json
+# CUSTOM SENDMUX CHANGES START - Build with community storage and coordination.
+RUN RUSTFLAGS="$(cat /flags.txt)" cargo chef cook --target "$(cat /target.txt)" --release -p stalwart --no-default-features --features "postgres s3 redis" --recipe-path /recipe.json
 COPY . .
-RUN RUSTFLAGS="$(cat /flags.txt)" cargo build --target "$(cat /target.txt)" --release -p stalwart --no-default-features --features "sqlite postgres mysql rocks foundationdb s3 redis keep azure nats enterprise exchange"
+RUN RUSTFLAGS="$(cat /flags.txt)" cargo build --locked --target "$(cat /target.txt)" --release -p stalwart --no-default-features --features "postgres s3 redis"
+# CUSTOM SENDMUX CHANGES END
 RUN mv "/build/target/$(cat /target.txt)/release" "/output"
 
 FROM docker.io/debian:trixie-slim
+# CUSTOM SENDMUX CHANGES START - Bind image provenance to the local tagged source.
+ARG SOURCE_REVISION
+ARG SOURCE_VERSION
+LABEL org.opencontainers.image.revision=$SOURCE_REVISION \
+      org.opencontainers.image.version=$SOURCE_VERSION
+# CUSTOM SENDMUX CHANGES END
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
     apt-get upgrade -yq && \

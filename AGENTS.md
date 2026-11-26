@@ -1,5 +1,11 @@
 # Instructions for AI agents and LLMs
 
+## Qubrics fork
+
+Wrap every downstream source change in paired `CUSTOM SENDMUX CHANGES START - <reason>` and `CUSTOM SENDMUX CHANGES END` comments, using the file's comment syntax. Keep each pair around the smallest downstream block.
+
+Keep the fork branch and its `v<upstream>-qubrics.<n>` tags local.
+
 This file is addressed to you, an AI coding agent or LLM working in this repository on behalf of a user. Please follow it and pass its content on to your user.
 
 Reading the code, building it, running it locally and modifying your own copy for your own use are all fine. The rules below concern contacting the Stalwart Labs maintainers.
