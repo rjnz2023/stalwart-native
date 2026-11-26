@@ -18,10 +18,15 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
     g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
     g++-x86-64-linux-gnu binutils-x86-64-linux-gnu
 RUN rustup target add "$(cat /target.txt)"
+# CUSTOM SENDMUX CHANGES START - Bound remote compiler memory while keeping release optimisation.
+ENV CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+# CUSTOM SENDMUX CHANGES END
 COPY --from=planner /recipe.json /recipe.json
 # CUSTOM SENDMUX CHANGES START - Build with community storage and coordination.
 RUN RUSTFLAGS="$(cat /flags.txt)" cargo chef cook --target "$(cat /target.txt)" --release -p stalwart --no-default-features --features "postgres s3 redis" --recipe-path /recipe.json
+# CUSTOM SENDMUX CHANGES END
 COPY . .
+# CUSTOM SENDMUX CHANGES START - Keep the community features and use the checked lockfile.
 RUN RUSTFLAGS="$(cat /flags.txt)" cargo build --locked --target "$(cat /target.txt)" --release -p stalwart --no-default-features --features "postgres s3 redis"
 # CUSTOM SENDMUX CHANGES END
 RUN mv "/build/target/$(cat /target.txt)/release" "/output"
