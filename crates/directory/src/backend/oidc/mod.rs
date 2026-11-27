@@ -229,6 +229,11 @@ impl ExternalScopes {
             "urn:ietf:params:oauth:scope:contacts" => ExternalScopes::CONTACTS,
             "urn:ietf:params:oauth:scope:calendars" => ExternalScopes::CALENDARS,
             "urn:ietf:params:oauth:scope:files" => ExternalScopes::FILES,
+            // CUSTOM SENDMUX CHANGES START - Recognise Qubrics scopes on fed-back tokens.
+            "https://qubrics.com/ns/oauth/scope/security" => ExternalScopes::SECURITY,
+            "https://qubrics.com/ns/oauth/scope/settings" => ExternalScopes::SETTINGS,
+            "https://qubrics.com/ns/oauth/scope/full" => ExternalScopes::FULL,
+            // CUSTOM SENDMUX CHANGES END
             "urn:stalwart:oauth:scope:security" => ExternalScopes::SECURITY,
             "urn:stalwart:oauth:scope:settings" => ExternalScopes::SETTINGS,
             "urn:stalwart:oauth:scope:full" => ExternalScopes::FULL,

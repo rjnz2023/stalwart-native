@@ -16,6 +16,8 @@ impl<T: AsyncRead + AsyncWrite> Session<T> {
             Elapsed = trc::Value::Duration(0)
         );
 
-        Ok(StatusResponse::ok("Stalwart ManageSieve bids you farewell.").into_bytes())
+        // CUSTOM SENDMUX CHANGES START - Brand the ManageSieve logout response.
+        Ok(StatusResponse::ok("Qubrics ManageSieve bids you farewell.").into_bytes())
+        // CUSTOM SENDMUX CHANGES END
     }
 }

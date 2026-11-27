@@ -16,7 +16,9 @@ use std::sync::LazyLock;
 pub mod core;
 pub mod op;
 
-static SERVER_GREETING: &str = "Stalwart IMAP4rev2 at your service.";
+// CUSTOM SENDMUX CHANGES START - Brand the IMAP greeting.
+static SERVER_GREETING: &str = "Qubrics IMAP4rev2 at your service.";
+// CUSTOM SENDMUX CHANGES END
 
 const AUTH_CAPABILITIES: [AuthCapability; 3] = [
     AuthCapability::Disabled,

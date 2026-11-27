@@ -97,7 +97,9 @@ pub enum Capability {
     FileNode = 1 << 15,
     #[serde(rename(serialize = "urn:ietf:params:jmap:mail:share"))]
     MailShare = 1 << 16,
-    #[serde(rename(serialize = "urn:stalwart:jmap"))]
+    // CUSTOM SENDMUX CHANGES START - Advertise the vendor extension on our domain.
+    #[serde(rename(serialize = "https://qubrics.com/ns/jmap"))]
+    // CUSTOM SENDMUX CHANGES END
     Stalwart = 1 << 17,
     #[serde(rename(serialize = "urn:ietf:params:jmap:webpush-vapid"))]
     WebPushVapid = 1 << 18,
@@ -361,7 +363,9 @@ impl Capability {
             Capability::PrincipalsAvailability => "urn:ietf:params:jmap:principals:availability",
             Capability::FileNode => "urn:ietf:params:jmap:filenode",
             Capability::MailShare => "urn:ietf:params:jmap:mail:share",
-            Capability::Stalwart => "urn:stalwart:jmap",
+            // CUSTOM SENDMUX CHANGES START - Report the Qubrics capability identifier.
+            Capability::Stalwart => "https://qubrics.com/ns/jmap",
+            // CUSTOM SENDMUX CHANGES END
             Capability::WebPushVapid => "urn:ietf:params:jmap:webpush-vapid",
             Capability::EmailPush => "urn:ietf:params:jmap:emailpush",
             Capability::Metadata => "urn:ietf:params:jmap:metadata",
@@ -452,7 +456,9 @@ impl Session {
 impl Default for SieveSessionCapabilities {
     fn default() -> Self {
         Self {
-            implementation: "Stalwart v1.0.0",
+            // CUSTOM SENDMUX CHANGES START - Brand the JMAP Sieve implementation string.
+            implementation: "Qubrics v1.0.0",
+            // CUSTOM SENDMUX CHANGES END
         }
     }
 }
@@ -576,6 +582,9 @@ impl Capability {
             "urn:ietf:params:jmap:contacts:parse" => Capability::ContactsParse,
             "urn:ietf:params:jmap:calendars:parse" => Capability::CalendarsParse,
             "urn:ietf:params:jmap:mail:share" => Capability::MailShare,
+            // CUSTOM SENDMUX CHANGES START - Accept the advertised identifier alongside the legacy alias.
+            "https://qubrics.com/ns/jmap" => Capability::Stalwart,
+            // CUSTOM SENDMUX CHANGES END
             "urn:stalwart:jmap" => Capability::Stalwart,
             "urn:ietf:params:jmap:webpush-vapid" => Capability::WebPushVapid,
             "urn:ietf:params:jmap:emailpush" => Capability::EmailPush,

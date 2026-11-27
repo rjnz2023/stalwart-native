@@ -14,8 +14,10 @@ impl<T: SessionStream> Session<T> {
     pub async fn handle_logout(&mut self, request: Request<Command>) -> trc::Result<()> {
         let op_start = Instant::now();
 
+        // CUSTOM SENDMUX CHANGES START - Brand the IMAP logout response.
         let mut response =
-            StatusResponse::bye("Stalwart IMAP4rev2 bids you farewell.".to_string()).into_bytes();
+            StatusResponse::bye("Qubrics IMAP4rev2 bids you farewell.".to_string()).into_bytes();
+        // CUSTOM SENDMUX CHANGES END
 
         trc::event!(
             Imap(trc::ImapEvent::Logout),

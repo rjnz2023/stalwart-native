@@ -457,6 +457,11 @@ pub fn parse_oauth_scope(scope: &str) -> Option<OAuthScope> {
         "urn:ietf:params:oauth:scope:contacts" => OAuthScope::Contacts,
         "urn:ietf:params:oauth:scope:calendars" => OAuthScope::Calendars,
         "urn:ietf:params:oauth:scope:files" => OAuthScope::Files,
+        // CUSTOM SENDMUX CHANGES START - Accept the advertised scope names on client registration.
+        "https://qubrics.com/ns/oauth/scope/security" => OAuthScope::Security,
+        "https://qubrics.com/ns/oauth/scope/settings" => OAuthScope::Settings,
+        "https://qubrics.com/ns/oauth/scope/full" => OAuthScope::Full,
+        // CUSTOM SENDMUX CHANGES END
         "urn:stalwart:oauth:scope:security" => OAuthScope::Security,
         "urn:stalwart:oauth:scope:settings" => OAuthScope::Settings,
         "urn:stalwart:oauth:scope:full" => OAuthScope::Full,

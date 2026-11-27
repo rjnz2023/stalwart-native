@@ -9,7 +9,9 @@
 pub mod core;
 pub mod op;
 
-static SERVER_GREETING: &str = "Stalwart ManageSieve at your service.";
+// CUSTOM SENDMUX CHANGES START - Brand the ManageSieve greeting.
+static SERVER_GREETING: &str = "Qubrics ManageSieve at your service.";
+// CUSTOM SENDMUX CHANGES END
 
 #[cfg(all(test, stalwart_tests))]
 #[rustfmt::skip]

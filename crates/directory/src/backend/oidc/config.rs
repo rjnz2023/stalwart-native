@@ -123,7 +123,9 @@ impl OpenIdDirectory {
     pub async fn new(config: OidcConfig) -> Result<Self, OidcError> {
         let http = OutboundClient::new(
             http_client_builder(config.allow_invalid_certs)
-                .user_agent("Stalwart/1.0")
+                // CUSTOM SENDMUX CHANGES START - Brand outbound identity-provider requests.
+                .user_agent("Qubrics/1.0")
+                // CUSTOM SENDMUX CHANGES END
                 .timeout(HTTP_TIMEOUT),
             config.outbound.clone(),
             Redirects::None,

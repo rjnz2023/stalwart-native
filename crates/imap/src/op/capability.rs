@@ -89,8 +89,10 @@ impl<T: SessionStream> Session<T> {
                 .with_tag(arguments.tag)
                 .serialize(
                     concat!(
-                        "* ID (\"name\" \"Stalwart\" \"version\" \"1.0.0\" \"vendor\" \"Stalwart Labs LLC\" ",
-                        "\"support-url\" \"https://stalw.art\")\r\n"
+                        // CUSTOM SENDMUX CHANGES START - Brand the IMAP ID response.
+                        "* ID (\"name\" \"Qubrics\" \"version\" \"1.0.0\" \"vendor\" \"Qubrics\" ",
+                        "\"support-url\" \"https://qubrics.com/docs\")\r\n",
+                        // CUSTOM SENDMUX CHANGES END
                     )
                     .as_bytes()
                     .to_vec(),

@@ -91,6 +91,11 @@ impl OAuthScopes {
             "urn:ietf:params:oauth:scope:contacts" => OAuthScopes::CONTACTS,
             "urn:ietf:params:oauth:scope:calendars" => OAuthScopes::CALENDARS,
             "urn:ietf:params:oauth:scope:files" => OAuthScopes::FILES,
+            // CUSTOM SENDMUX CHANGES START - Recognise advertised scopes alongside legacy aliases.
+            "https://qubrics.com/ns/oauth/scope/security" => OAuthScopes::SECURITY,
+            "https://qubrics.com/ns/oauth/scope/settings" => OAuthScopes::SETTINGS,
+            "https://qubrics.com/ns/oauth/scope/full" => OAuthScopes::FULL,
+            // CUSTOM SENDMUX CHANGES END
             "urn:stalwart:oauth:scope:security" => OAuthScopes::SECURITY,
             "urn:stalwart:oauth:scope:settings" => OAuthScopes::SETTINGS,
             "urn:stalwart:oauth:scope:full" => OAuthScopes::FULL,

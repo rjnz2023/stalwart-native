@@ -410,6 +410,11 @@ fn scope_code(scope: &str) -> Option<&'static str> {
         "urn:ietf:params:oauth:scope:contacts" => "contacts",
         "urn:ietf:params:oauth:scope:calendars" => "calendars",
         "urn:ietf:params:oauth:scope:files" => "files",
+        // CUSTOM SENDMUX CHANGES START - Keep consent codes for the advertised scope names.
+        "https://qubrics.com/ns/oauth/scope/security" => "security",
+        "https://qubrics.com/ns/oauth/scope/settings" => "settings",
+        "https://qubrics.com/ns/oauth/scope/full" => SCOPE_FULL_ACCESS,
+        // CUSTOM SENDMUX CHANGES END
         "urn:stalwart:oauth:scope:security" => "security",
         "urn:stalwart:oauth:scope:settings" => "settings",
         "urn:stalwart:oauth:scope:full" => SCOPE_FULL_ACCESS,

@@ -1217,7 +1217,9 @@ impl<T: SessionStream> Session<T> {
         }
         headers.extend_from_slice(b"by ");
         headers.extend_from_slice(self.hostname.as_bytes());
-        headers.extend_from_slice(b" (Stalwart SMTP) with ");
+        // CUSTOM SENDMUX CHANGES START - Brand the product token in Received.
+        headers.extend_from_slice(b" (Qubrics SMTP) with ");
+        // CUSTOM SENDMUX CHANGES END
         headers.extend_from_slice(match (self.stream.is_tls(), !self.is_authenticated()) {
             (true, true) => b"ESMTPS",
             (true, false) => b"ESMTPSA",

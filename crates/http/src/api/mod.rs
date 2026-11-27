@@ -439,7 +439,9 @@ pub fn accept_language(req: &HttpRequest) -> &str {
         .unwrap_or("en")
 }
 
-pub(crate) const BASIC_CHALLENGE: &str = "Basic realm=\"Stalwart Server\"";
+// CUSTOM SENDMUX CHANGES START - Brand the Basic authentication realm.
+pub(crate) const BASIC_CHALLENGE: &str = "Basic realm=\"Qubrics Mail\"";
+// CUSTOM SENDMUX CHANGES END
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthChallenge {
@@ -468,7 +470,9 @@ impl UnauthorizedResponse for HttpResponse {
         let response = HttpResponse::new(StatusCode::UNAUTHORIZED);
         let bearer = || {
             format!(
-                "Bearer realm=\"Stalwart Server\", resource_metadata=\"{}\"",
+                // CUSTOM SENDMUX CHANGES START - Brand the Bearer authentication realm.
+                "Bearer realm=\"Qubrics Mail\", resource_metadata=\"{}\"",
+                // CUSTOM SENDMUX CHANGES END
                 resource_metadata()
             )
         };
