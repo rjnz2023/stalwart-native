@@ -943,6 +943,9 @@ pub enum ValueClass {
     ChangeId(ChangeGroup),
     Quota,
     ObjectCount(StorageQuota),
+    // CUSTOM SENDMUX CHANGES START - Account lifetime SMTP delivery totals.
+    ReceivedTotal(ReceivedTotal),
+    // CUSTOM SENDMUX CHANGES END
     // SPDX-SnippetBegin
     // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
@@ -952,6 +955,15 @@ pub enum ValueClass {
     NodeId(u16),
     Metadata(MetadataClass),
 }
+
+// CUSTOM SENDMUX CHANGES START - Distinguish the two stored delivery totals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum ReceivedTotal {
+    Messages = 0,
+    Bytes = 1,
+}
+// CUSTOM SENDMUX CHANGES END
 
 #[derive(Debug, PartialEq, Clone, Eq, Hash)]
 pub enum IndexPropertyClass {

@@ -507,6 +507,12 @@ impl ValueClass {
                 .write(CounterKind::ObjectCount.byte())
                 .write(account_id)
                 .write(*object as u8),
+            // CUSTOM SENDMUX CHANGES START - Key delivery totals by account and metric.
+            ValueClass::ReceivedTotal(metric) => serializer
+                .write(CounterKind::QubricsReceived.byte())
+                .write(account_id)
+                .write(*metric as u8),
+            // CUSTOM SENDMUX CHANGES END
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -789,6 +795,9 @@ impl ValueClass {
                 U32_LEN + 2
             }
             ValueClass::Quota => U32_LEN + 1,
+            // CUSTOM SENDMUX CHANGES START - Size of the delivery counter key.
+            ValueClass::ReceivedTotal(_) => U32_LEN + 2,
+            // CUSTOM SENDMUX CHANGES END
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -898,6 +907,9 @@ impl ValueClass {
             | ValueClass::ChangeId(_)
             | ValueClass::Quota
             | ValueClass::ObjectCount(_) => Subspace::Counter,
+            // CUSTOM SENDMUX CHANGES START - Use the existing atomic counter subspace.
+            ValueClass::ReceivedTotal(_) => Subspace::Counter,
+            // CUSTOM SENDMUX CHANGES END
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -1091,16 +1103,22 @@ pub enum CounterKind {
     ReportRow = 0x07,
     QueueQuotaCount = 0x08,
     QueueQuotaSize = 0x09,
+    // CUSTOM SENDMUX CHANGES START - Reserve a downstream key prefix.
+    QubricsReceived = 0xfe,
+    // CUSTOM SENDMUX CHANGES END
 }
 
 impl CounterKind {
-    pub const ACCOUNT_KINDS: [CounterKind; 5] = [
+    // CUSTOM SENDMUX CHANGES START - Purge delivery totals with the entire account.
+    pub const ACCOUNT_KINDS: [CounterKind; 6] = [
         CounterKind::DocumentId,
         CounterKind::ChangeId,
         CounterKind::ObjectCount,
         CounterKind::Quota,
         CounterKind::MailboxUid,
+        CounterKind::QubricsReceived,
     ];
+    // CUSTOM SENDMUX CHANGES END
 
     #[inline(always)]
     pub const fn byte(self) -> u8 {

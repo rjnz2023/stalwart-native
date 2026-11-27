@@ -16,6 +16,32 @@ use std::time::Instant;
 use trc::{AddContext, StoreEvent};
 
 impl Store {
+    // CUSTOM SENDMUX CHANGES START - Read the two account counters in one bounded range.
+    pub async fn received_totals(&self, account_id: u32) -> trc::Result<[i64; 2]> {
+        use crate::write::ReceivedTotal;
+
+        let key = |metric| ValueKey {
+            account_id,
+            collection: 0,
+            document_id: 0,
+            class: ValueClass::ReceivedTotal(metric),
+        };
+        let mut totals = [0; 2];
+        self.iterate(
+            IterateParams::new(key(ReceivedTotal::Messages), key(ReceivedTotal::Bytes)).limit(2),
+            |key, value| {
+                let bytes = value
+                    .try_into()
+                    .map_err(|_| StoreEvent::DataCorruption.into_err())?;
+                totals[usize::from(key[key.len() - 1])] = i64::from_le_bytes(bytes);
+                Ok(true)
+            },
+        )
+        .await?;
+        Ok(totals)
+    }
+    // CUSTOM SENDMUX CHANGES END
+
     #[cfg(not(stalwart_tests))]
     pub async fn get_value<U>(&self, key: impl Key) -> trc::Result<Option<U>>
     where

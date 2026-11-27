@@ -180,6 +180,9 @@ impl FormHandler for Server {
 
             for result in self
                 .deliver_message(IngestMessage {
+                    // CUSTOM SENDMUX CHANGES START - HTTP form submission bypasses the SMTP queue.
+                    from_smtp_queue: false,
+                    // CUSTOM SENDMUX CHANGES END
                     sender_address: from_email,
                     sender_authentication: SenderAuthentication::Unauthenticated,
                     return_path_status: ReturnPathStatus::Unverified,

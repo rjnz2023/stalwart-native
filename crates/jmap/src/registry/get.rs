@@ -52,6 +52,10 @@ use trc::AddContext;
 use types::id::Id;
 use utils::map::vec_map::VecMap;
 
+// CUSTOM SENDMUX CHANGES START - Opt-in account property for the accounting reader.
+const RECEIVED_TOTALS: &str = "receivedTotals";
+// CUSTOM SENDMUX CHANGES END
+
 pub trait RegistryGet: Sync + Send {
     fn registry_get(
         &self,
@@ -81,20 +85,36 @@ impl RegistryGet for Server {
         let filters = ObjectFilters::new(object_flags, access_token);
         let (ids, not_found_ids) = request.unwrap_ids(self.core.jmap.get_max_objects)?;
         let has_properties = request.properties.is_some();
+        // CUSTOM SENDMUX CHANGES START - Recognise the extension without editing the generated schema.
+        let properties = request
+            .properties
+            .take()
+            .map(|p| p.unwrap())
+            .unwrap_or_default();
+        let received_totals = object_type == ObjectType::Account
+            && properties.iter().any(|p| {
+                matches!(p,
+                    jmap_proto::request::MaybeInvalid::Invalid(name) if name == RECEIVED_TOTALS
+                )
+            });
+        if received_totals && !ids.as_ref().is_some_and(|ids| ids.len() == 1) {
+            return Err(trc::JmapEvent::InvalidArguments
+                .into_err()
+                .details("Specify one account ID when requesting receivedTotals."));
+        }
+        // CUSTOM SENDMUX CHANGES END
         let mut get = RegistryGetResponse {
             access_token,
             server: self,
             account_id: request.account_id.document_id(),
             object_type,
             ids,
-            properties: request
-                .properties
-                .take()
-                .map(|p| p.unwrap())
-                .unwrap_or_default()
+            // CUSTOM SENDMUX CHANGES START - Reuse the parsed property list.
+            properties: properties
                 .into_iter()
                 .filter_map(|prop| prop.try_unwrap())
                 .collect::<AHashSet<_>>(),
+            // CUSTOM SENDMUX CHANGES END
             response: GetResponse {
                 account_id: request.account_id.into(),
                 state: None,
@@ -218,11 +238,13 @@ impl RegistryGet for Server {
             | ObjectType::Booking
             | ObjectType::Poll
             | ObjectType::PollResponse
-            | ObjectType::MaskedEmail => registry_object_get(get).await,
+            // CUSTOM SENDMUX CHANGES START - Pass the explicit account extension selection.
+            | ObjectType::MaskedEmail => registry_object_get(get, received_totals).await,
+            // CUSTOM SENDMUX CHANGES END
             ObjectType::VideoProvider if !is_provider_admin(access_token) => {
                 video_provider_get(get).await.map(|get| get.into_response())
             }
-            ObjectType::VideoProvider => registry_object_get(get).await,
+            ObjectType::VideoProvider => registry_object_get(get, false).await,
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -234,7 +256,9 @@ impl RegistryGet for Server {
             | ObjectType::MetricsStore
             | ObjectType::SpamAi
             | ObjectType::TracingStore
-            | ObjectType::Tenant => registry_object_get(get).await,
+            // CUSTOM SENDMUX CHANGES START - Other objects do not have delivery totals.
+            | ObjectType::Tenant => registry_object_get(get, false).await,
+            // CUSTOM SENDMUX CHANGES END
             // SPDX-SnippetEnd
             ObjectType::QueuedMessage => {
                 queued_message_get(get).await.map(|get| get.into_response())
@@ -305,6 +329,9 @@ impl RegistryGet for Server {
 
 async fn registry_object_get(
     mut get: RegistryGetResponse<'_>,
+    // CUSTOM SENDMUX CHANGES START - Load totals only when explicitly requested.
+    received_totals: bool,
+    // CUSTOM SENDMUX CHANGES END
 ) -> trc::Result<GetResponse<Registry>> {
     let server = get.server;
     let value_options = ValueOptions {
@@ -401,6 +428,19 @@ async fn registry_object_get(
                 obj.insert_unchecked(key, value);
             }
         }
+
+        // CUSTOM SENDMUX CHANGES START - Attach the snapshot after the normal access checks.
+        if received_totals && let JmapValue::Object(obj) = &mut object {
+            let [messages, bytes] = server.store().received_totals(id.document_id()).await?;
+            let mut totals = jmap_tools::Map::new();
+            totals.insert_unchecked(
+                Key::Borrowed("messages"),
+                JmapValue::Number(messages.into()),
+            );
+            totals.insert_unchecked(Key::Borrowed("bytes"), JmapValue::Number(bytes.into()));
+            obj.insert_unchecked(Key::Borrowed(RECEIVED_TOTALS), JmapValue::Object(totals));
+        }
+        // CUSTOM SENDMUX CHANGES END
 
         get.insert(id, object);
     }
@@ -707,8 +747,12 @@ impl RegistryGetResponse<'_> {
         object_map.insert_unchecked(Property::Id, RegistryValue::Id(id));
         if !self.properties.is_empty() {
             object_map.as_mut_vec().retain_mut(|(prop, _)| {
-                prop.as_property()
-                    .is_some_and(|prop| self.properties.contains(prop))
+                // CUSTOM SENDMUX CHANGES START - Preserve the explicitly selected extension.
+                prop.as_string_key() == Some(RECEIVED_TOTALS)
+                    || prop
+                        .as_property()
+                        .is_some_and(|prop| self.properties.contains(prop))
+                // CUSTOM SENDMUX CHANGES END
             });
         }
         self.response.list.push(object);

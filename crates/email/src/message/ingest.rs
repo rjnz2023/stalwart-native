@@ -122,6 +122,9 @@ pub enum IngestSource<'x> {
         envelope_from: &'x str,
         sender_authentication: SenderAuthentication,
         is_spam: bool,
+        // CUSTOM SENDMUX CHANGES START - Count original SMTP deliveries only.
+        count_received: bool,
+        // CUSTOM SENDMUX CHANGES END
     },
     Jmap {
         train_classifier: bool,
@@ -412,6 +415,9 @@ impl EmailIngest for Server {
                 envelope_from,
                 sender_authentication,
                 mut is_spam,
+                // CUSTOM SENDMUX CHANGES START - Leave accounting to the write batch.
+                ..
+                // CUSTOM SENDMUX CHANGES END
             } => {
                 if !message.headers().contains(HeaderName::ReturnPath) {
                     extra_headers.push(HeaderId::RETURN_PATH, &format!("<{envelope_from}>"));
@@ -857,6 +863,24 @@ impl EmailIngest for Server {
             thread_id: thread_ref,
             ref_ids: &message_ids,
         };
+        // CUSTOM SENDMUX CHANGES START - Persist delivery totals with the stored message.
+        if matches!(
+            params.source,
+            IngestSource::Smtp {
+                count_received: true,
+                ..
+            }
+        ) {
+            use store::write::ReceivedTotal;
+
+            batch
+                .add(ValueClass::ReceivedTotal(ReceivedTotal::Messages), 1)
+                .add(
+                    ValueClass::ReceivedTotal(ReceivedTotal::Bytes),
+                    i64::from(data.data.size),
+                );
+        }
+        // CUSTOM SENDMUX CHANGES END
         batch
             .with_collection(Collection::Email)
             .create_document(document_slot);
