@@ -479,7 +479,7 @@ pub(crate) async fn account_set(
                                 for existing_hash in
                                     account.credentials.values().filter_map(|item| {
                                         if let Credential::AppPassword(pass) = item {
-                                            pass.secret.strip_prefix(lookup)
+                                            lookup.matching_hash(pass, secret.as_bytes())
                                         } else {
                                             None
                                         }
@@ -513,7 +513,7 @@ pub(crate) async fn account_set(
                             // CUSTOM SENDMUX CHANGES START - Hash a supplied key with the configured password algorithm.
                             let (secret, mut stored_secret, revealed) = match mailbox_key {
                                 Some((secret, lookup)) => {
-                                    (secret.as_bytes().to_vec(), lookup, secret)
+                                    (secret.as_bytes().to_vec(), lookup.into_prefix(), secret)
                                 }
                                 None => {
                                     let pass = AppPassword::new(last_credential_id as u32);

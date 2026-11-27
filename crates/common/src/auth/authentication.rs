@@ -12,7 +12,7 @@ use crate::{
         DomainCache,
         TokenScope,
         // CUSTOM SENDMUX CHANGES START - Resolve the mailbox key before shared verification.
-        credential::{ApiKey, AppPassword, mailbox_key_lookup},
+        credential::{ApiKey, AppPassword, MailboxKeyLookup, mailbox_key_lookup},
         // CUSTOM SENDMUX CHANGES END
         oauth::{
             GrantType,
@@ -47,7 +47,7 @@ pub struct Authenticated {
 #[derive(Clone, Copy)]
 enum CredentialLookup<'a> {
     Id(u32),
-    MailboxKey(&'a str),
+    MailboxKey(&'a MailboxKeyLookup),
 }
 // CUSTOM SENDMUX CHANGES END
 
@@ -226,7 +226,7 @@ impl Server {
         // CUSTOM SENDMUX CHANGES START - Recognise supplied mailbox keys as app passwords.
         let app_pass = AppPassword::parse(secret);
         let mailbox_lookup = mailbox_key_lookup(secret);
-        let app_credential = match (&app_pass, mailbox_lookup.as_deref()) {
+        let app_credential = match (&app_pass, mailbox_lookup.as_ref()) {
             (Some(pass), _) => Some((
                 CredentialLookup::Id(pass.credential_id),
                 pass.secret.as_slice(),
@@ -752,10 +752,10 @@ impl Server {
                     CredentialLookup::Id(id) if credential_id == id => {
                         Some(credential.secret.as_str())
                     }
-                    CredentialLookup::MailboxKey(prefix)
+                    CredentialLookup::MailboxKey(lookup)
                         if matches!(credential_type, Credential::AppPassword(_)) =>
                     {
-                        credential.secret.strip_prefix(prefix)
+                        lookup.matching_hash(credential, secret)
                     }
                     _ => None,
                 } {
