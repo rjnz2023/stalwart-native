@@ -58,6 +58,9 @@ use std::{
 };
 use trc::{LimitEvent, SmtpEvent, SpamEvent};
 use utils::DomainPart;
+// CUSTOM SENDMUX CHANGES START - Commit managed JMAP receipts during DATA.
+use crate::queue::submission::SubmissionReceipt;
+// CUSTOM SENDMUX CHANGES END
 
 const PROCESSING_MEMORY_FACTOR: u64 = 3;
 
@@ -79,6 +82,24 @@ impl MessageOrigin {
 
 impl<T: SessionStream> Session<T> {
     pub async fn queue_message(&mut self, origin: MessageOrigin) -> Cow<'static, [u8]> {
+        // CUSTOM SENDMUX CHANGES START - Ordinary SMTP has no submission receipt.
+        self.queue_message_inner(origin, None).await
+    }
+
+    pub async fn queue_message_with_receipt(
+        &mut self,
+        origin: MessageOrigin,
+        receipt: &mut SubmissionReceipt,
+    ) -> Cow<'static, [u8]> {
+        self.queue_message_inner(origin, Some(receipt)).await
+    }
+
+    async fn queue_message_inner(
+        &mut self,
+        origin: MessageOrigin,
+        receipt: Option<&mut SubmissionReceipt>,
+    ) -> Cow<'static, [u8]> {
+        // CUSTOM SENDMUX CHANGES END
         // Parse message
         let raw_message = std::mem::take(&mut self.data.message);
         let _message_memory = match self.data.message_memory.take() {
@@ -950,20 +971,20 @@ impl<T: SessionStream> Session<T> {
         let dkim2_verified = dkim2_output.as_ref().or(dkim2_proof.as_ref());
         let quotas = self.server.queue_quotas(&message).await;
         let queue_id = message.queue_id;
-        match message
-            .queue(
-                QueueParams::new(raw_message, self.data.session_id, &self.server)
-                    .with_train_spam(train_spam)
-                    .with_raw_headers(&headers)
-                    .with_dkim_signers(dkim_signers)
-                    .with_original_raw_message(original_message)
-                    .with_original_authenticated_message(&auth_message)
-                    .with_dkim2_verified(dkim2_verified)
-                    .with_exploded(sieve_redirected)
-                    .with_quotas(quotas)
-                    .with_metadata(origin.metadata()),
-            )
-            .await
+        // CUSTOM SENDMUX CHANGES START - Leave ordinary queue options intact.
+        let params = QueueParams::new(raw_message, self.data.session_id, &self.server)
+            .with_train_spam(train_spam)
+            .with_raw_headers(&headers)
+            .with_dkim_signers(dkim_signers)
+            .with_original_raw_message(original_message)
+            .with_original_authenticated_message(&auth_message)
+            .with_dkim2_verified(dkim2_verified)
+            .with_exploded(sieve_redirected)
+            .with_quotas(quotas)
+            .with_metadata(origin.metadata())
+            .with_submission_receipt(receipt);
+        match message.queue(params).await
+        // CUSTOM SENDMUX CHANGES END
         {
             QueueOutcome::Queued => {
                 self.state = State::Accepted(queue_id);

@@ -8,6 +8,9 @@ use crate::cache::{MessageCacheFetch, email::MessageCacheAccess};
 use crate::message::messagedata::EmailMessageData;
 use crate::sieve::SeenIdHash;
 use crate::submission::{DeliveryResults, EmailSubmission};
+// CUSTOM SENDMUX CHANGES START - Expire managed receipts with the source email.
+use crate::submission::MANAGED_SUBMISSION_FIELD;
+// CUSTOM SENDMUX CHANGES END
 use common::{MessageStoreCache, Server, auth::ChangedBy, storage::index::ObjectIndexBuilder};
 use groupware::calendar::storage::ItipAutoExpunge;
 use std::{future::Future, time::Duration};
@@ -111,6 +114,9 @@ impl EmailDeletion for Server {
             // SPDX-SnippetEnd
             batch
                 .with_document(document_id)
+                // CUSTOM SENDMUX CHANGES START - Release the managed submission marker on email destruction.
+                .clear(ValueClass::Immutable(MANAGED_SUBMISSION_FIELD))
+                // CUSTOM SENDMUX CHANGES END
                 .custom(index_builder.with_current(metadata))
                 .caused_by(trc::location!())?
                 .queue_document_unindex(SearchIndex::Email, account_id, document_id)

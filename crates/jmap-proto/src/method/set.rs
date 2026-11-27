@@ -71,6 +71,11 @@ pub struct SetResponse<T: JmapObject> {
     #[serde(rename = "notDestroyed")]
     #[serde(skip_serializing_if = "VecMap::is_empty")]
     pub not_destroyed: VecMap<MaybeInvalid<Id>, SetError<T::Property>>,
+
+    // CUSTOM SENDMUX CHANGES START - Return the draft receipt only when requested.
+    #[serde(rename = "xSendmuxDraft", skip_serializing_if = "Option::is_none")]
+    pub sendmux_draft: Option<crate::object::email::SendmuxDraftResult>,
+    // CUSTOM SENDMUX CHANGES END
 }
 
 impl<'de, T: JmapObject> DeserializeArguments<'de> for SetRequest<'de, T> {
@@ -199,6 +204,9 @@ impl<T: JmapObject> SetResponse<T> {
                 not_created: VecMap::new(),
                 not_updated: VecMap::new(),
                 not_destroyed: VecMap::new(),
+                // CUSTOM SENDMUX CHANGES START - Return the draft receipt only when requested.
+                sendmux_draft: None,
+                // CUSTOM SENDMUX CHANGES END
             })
         } else {
             Err(trc::JmapEvent::RequestTooLarge.into_err())

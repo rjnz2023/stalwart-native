@@ -42,6 +42,10 @@ use trc::{AddContext, EventType, LimitEvent, ServerEvent, SpamEvent};
 use types::blob::BlobId;
 use types::blob_hash::BlobHash;
 use utils::DomainPart;
+// CUSTOM SENDMUX CHANGES START - Carry prepared JMAP receipts to the queue commit.
+use super::submission::SubmissionReceipt;
+use types::collection::SyncCollection;
+// CUSTOM SENDMUX CHANGES END
 
 pub const LOCK_EXPIRY: u64 = 10 * 60; // 10 minutes
 pub const QUEUE_REFRESH: u64 = 5 * 60; // 5 minutes
@@ -428,6 +432,9 @@ pub(crate) struct QueueParams<'x, 'y> {
     pub session_id: u64,
     pub server: &'y Server,
     pub train_spam: Option<(bool, String)>,
+    // CUSTOM SENDMUX CHANGES START - Stage optional JMAP receipt alongside the queue entry.
+    submission_receipt: Option<&'x mut SubmissionReceipt>,
+    // CUSTOM SENDMUX CHANGES END
 }
 
 impl MessageWrapper {
@@ -477,6 +484,9 @@ impl MessageWrapper {
             train_spam,
             mut metadata,
             quotas,
+            // CUSTOM SENDMUX CHANGES START - Separate the receipt from ordinary queue options.
+            submission_receipt,
+            // CUSTOM SENDMUX CHANGES END
             ..
         } = params;
         let event = self.message.queued_event();
@@ -714,7 +724,28 @@ impl MessageWrapper {
                 serialized,
             );
 
-        if let Err(err) = server.store().write_batch(&mut batch).await {
+        // CUSTOM SENDMUX CHANGES START - Commit the receipt before notifying the SMTP worker.
+        let result = if let Some(receipt) = submission_receipt {
+            let committed = async {
+                let slot = receipt.stage(&mut batch, Some(self.queue_id))?;
+                let assigned = server.commit_batch(batch).await?;
+                Ok((
+                    assigned.slot(slot),
+                    assigned.last_change_id(receipt.account_id, SyncCollection::EmailSubmission),
+                ))
+            }
+            .await;
+            let result = committed.as_ref().map(|_| ()).map_err(Clone::clone);
+            receipt.committed = Some(committed);
+            if result.as_ref().is_err_and(|err| err.is_assertion_failure()) {
+                return QueueOutcome::Failed;
+            }
+            result
+        } else {
+            server.store().write_batch(&mut batch).await.map(|_| ())
+        };
+        if let Err(err) = result {
+            // CUSTOM SENDMUX CHANGES END
             if err.matches(EventType::Limit(LimitEvent::Quota)) {
                 trc::event!(
                     Queue(trc::QueueEvent::QuotaExceeded),
@@ -1314,8 +1345,21 @@ impl<'x, 'y> QueueParams<'x, 'y> {
             encrypted_recipients: Vec::new(),
             dkim2_signed: false,
             quotas: Vec::new(),
+            // CUSTOM SENDMUX CHANGES START - Standard SMTP carries no JMAP receipt.
+            submission_receipt: None,
+            // CUSTOM SENDMUX CHANGES END
         }
     }
+
+    // CUSTOM SENDMUX CHANGES START - The JMAP caller receives the committed receipt identity.
+    pub(crate) fn with_submission_receipt(
+        mut self,
+        receipt: Option<&'x mut SubmissionReceipt>,
+    ) -> Self {
+        self.submission_receipt = receipt;
+        self
+    }
+    // CUSTOM SENDMUX CHANGES END
 
     fn signs_dkim2(&self) -> bool {
         !self.dkim1_only

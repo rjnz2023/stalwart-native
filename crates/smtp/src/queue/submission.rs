@@ -15,6 +15,66 @@ use store::{
     Serialize,
     write::{Archiver, BatchBuilder},
 };
+// CUSTOM SENDMUX CHANGES START - Stage the submission receipt with its queue entry.
+use common::storage::index::ObjectIndexBuilder;
+use email::submission::{EmailSubmission, MANAGED_SUBMISSION_FIELD};
+use store::{
+    ValueKey,
+    write::{Patch, PatchSource, Slot, ValueClass, assert::AssertValue},
+};
+use trc::AddContext;
+use types::{collection::Collection, field::EmailField};
+
+pub struct SubmissionReceipt {
+    pub account_id: u32,
+    pub key: [u8; 64],
+    pub submission: EmailSubmission,
+    pub committed: Option<trc::Result<(u32, u64)>>,
+}
+
+impl SubmissionReceipt {
+    pub fn key(account_id: u32, email_id: u32) -> ValueKey<ValueClass> {
+        ValueKey::immutable(
+            account_id,
+            Collection::Email,
+            email_id,
+            MANAGED_SUBMISSION_FIELD,
+        )
+    }
+
+    pub fn stage(&self, batch: &mut BatchBuilder, queue_id: Option<u64>) -> trc::Result<Slot> {
+        let mut submission = self.submission.clone();
+        submission.queue_id = queue_id;
+        let slot = batch.reserve_document_id(self.account_id, Collection::EmailSubmission);
+        let mut marker = self.key.to_vec();
+        marker.extend_from_slice(&[0; 4]);
+        batch
+            .with_account_id(self.account_id)
+            .with_collection(Collection::Email)
+            .with_document(submission.email_id)
+            .assert_value(EmailField::Metadata, AssertValue::Some)
+            .assert_value(
+                ValueClass::Immutable(MANAGED_SUBMISSION_FIELD),
+                AssertValue::None,
+            )
+            .set(
+                ValueClass::Immutable(MANAGED_SUBMISSION_FIELD),
+                (
+                    marker,
+                    vec![Patch {
+                        offset: 64,
+                        source: PatchSource::SlotBeU32(slot),
+                    }],
+                ),
+            )
+            .with_collection(Collection::EmailSubmission)
+            .create_document(slot)
+            .custom(ObjectIndexBuilder::<(), _>::new().with_changes(submission))
+            .caused_by(trc::location!())?;
+        Ok(slot)
+    }
+}
+// CUSTOM SENDMUX CHANGES END
 
 const REMOVED_REPLY: &str = "Removed from queue";
 const RATE_LIMITED_REPLY: &str = "Rate limited";

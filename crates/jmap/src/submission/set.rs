@@ -53,6 +53,149 @@ use types::{
     id::Id,
 };
 use utils::{map::vec_map::VecMap, sanitize_envelope_address};
+// CUSTOM SENDMUX CHANGES START - Return committed managed submissions without enqueueing again.
+use smtp::queue::submission::SubmissionReceipt;
+use store::write::serialize::RawValue;
+
+pub struct SubmissionResult {
+    submission: EmailSubmission,
+    committed: Option<(u32, Option<u64>)>,
+}
+
+fn submission_key(
+    id: &str,
+    object: &Value<'_, EmailSubmissionProperty, EmailSubmissionValue>,
+) -> Option<[u8; 64]> {
+    let key = id.strip_prefix("qubrics-send-")?.as_bytes();
+    let envid = object
+        .as_object_and_get(&Key::Property(EmailSubmissionProperty::Envelope))?
+        .as_object_and_get(&Key::Property(EmailSubmissionProperty::MailFrom))?
+        .as_object_and_get(&Key::Property(EmailSubmissionProperty::Parameters))?
+        .as_object()?
+        .get_ignore_case("ENVID")?
+        .as_str()?;
+    if key
+        .iter()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+        && envid.as_bytes() == key
+    {
+        key.try_into().ok()
+    } else {
+        None
+    }
+}
+
+fn temporary_submission_failure(stage: &'static str) -> trc::Error {
+    trc::StoreEvent::UnexpectedError
+        .into_err()
+        .details(stage)
+        .caused_by(trc::location!())
+}
+
+async fn existing_submission(
+    server: &Server,
+    account_id: u32,
+    key: &[u8; 64],
+    expected: &EmailSubmission,
+) -> trc::Result<Option<Result<SubmissionResult, SetError<EmailSubmissionProperty>>>> {
+    let Some(RawValue(marker)) = server
+        .store()
+        .get_value(SubmissionReceipt::key(account_id, expected.email_id))
+        .await?
+    else {
+        return Ok(None);
+    };
+    let Some((stored_key, id)) = marker.split_at_checked(key.len()) else {
+        return Err(trc::StoreEvent::DataCorruption.caused_by(trc::location!()));
+    };
+    let id = u32::from_be_bytes(
+        id.try_into()
+            .map_err(|_| trc::StoreEvent::DataCorruption.caused_by(trc::location!()))?,
+    );
+    let Some(archive) = server
+        .store()
+        .get_value::<Archive<ArchiveBytes>>(ValueKey::archive(
+            account_id,
+            Collection::EmailSubmission,
+            id,
+        ))
+        .await?
+    else {
+        return Ok(Some(Err(SetError::not_found())));
+    };
+    let submission = archive
+        .into_deserialized::<EmailSubmission>()
+        .caused_by(trc::location!())?
+        .inner;
+    if stored_key != key
+        || submission.email_id != expected.email_id
+        || submission.thread_id != expected.thread_id
+        || submission.identity_id != expected.identity_id
+        || submission.envelope != expected.envelope
+    {
+        return Ok(Some(Err(SetError::invalid_properties().with_properties([
+            EmailSubmissionProperty::EmailId,
+            EmailSubmissionProperty::IdentityId,
+            EmailSubmissionProperty::Envelope,
+        ]))));
+    }
+    Ok(Some(Ok(SubmissionResult {
+        submission,
+        committed: Some((id, None)),
+    })))
+}
+
+async fn finish_receipt(
+    server: &Server,
+    receipt: SubmissionReceipt,
+    committed: trc::Result<(u32, u64)>,
+) -> trc::Result<Result<SubmissionResult, SetError<EmailSubmissionProperty>>> {
+    match committed {
+        Ok((id, change_id)) => Ok(Ok(SubmissionResult {
+            submission: receipt.submission,
+            committed: Some((id, Some(change_id))),
+        })),
+        Err(err) if err.is_assertion_failure() => {
+            match existing_submission(
+                server,
+                receipt.account_id,
+                &receipt.key,
+                &receipt.submission,
+            )
+            .await?
+            {
+                Some(result) => Ok(result),
+                None => Err(err),
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn submission_response(
+    id: u32,
+    send_at: u64,
+    undo_status: email_submission::UndoStatus,
+) -> Value<'static, EmailSubmissionProperty, EmailSubmissionValue> {
+    Value::Object(
+        Map::with_capacity(3)
+            .with_key_value(
+                EmailSubmissionProperty::Id,
+                Value::Element(Id::from(id).into()),
+            )
+            .with_key_value(
+                EmailSubmissionProperty::SendAt,
+                Value::Element(EmailSubmissionValue::Date(UTCDate::from_timestamp(
+                    send_at as i64,
+                ))),
+            )
+            .with_key_value(
+                EmailSubmissionProperty::UndoStatus,
+                Value::Element(EmailSubmissionValue::UndoStatus(undo_status)),
+            ),
+    )
+}
+// CUSTOM SENDMUX CHANGES END
 
 #[cfg(stalwart_tests)]
 pub static FAIL_NEXT_SUBMISSION_COMMIT: std::sync::atomic::AtomicBool =
@@ -72,9 +215,13 @@ pub trait EmailSubmissionSet: Sync + Send {
         response: &SetResponse<email_submission::EmailSubmission>,
         instance: &Arc<ServerInstance>,
         object: Value<'_, EmailSubmissionProperty, EmailSubmissionValue>,
+        // CUSTOM SENDMUX CHANGES START - Explicit managed retries may reuse an existing receipt at quota.
+        key: Option<[u8; 64]>,
+        has_room: bool,
     ) -> impl Future<
-        Output = trc::Result<Result<EmailSubmission, SetError<EmailSubmissionProperty>>>,
+        Output = trc::Result<Result<SubmissionResult, SetError<EmailSubmissionProperty>>>,
     > + Send;
+    // CUSTOM SENDMUX CHANGES END
 
     fn unqueue_message(
         &self,
@@ -123,8 +270,15 @@ impl EmailSubmissionSet for Server {
         let mut changed_email_ids = HashMap::new();
         let mut batch = BatchBuilder::new();
         let mut pending_creates = Vec::new();
+        // CUSTOM SENDMUX CHANGES START - Track rows committed outside the ordinary JMAP batch.
+        let mut committed_creates = 0;
+        // CUSTOM SENDMUX CHANGES END
         for (id, object) in request.unwrap_create() {
-            if !quota.has_room(pending_creates.len()) {
+            // CUSTOM SENDMUX CHANGES START - A committed retry does not use a new quota slot.
+            let key = submission_key(&id, &object);
+            let has_room = quota.has_room(pending_creates.len() + committed_creates);
+            if !has_room && key.is_none() {
+                // CUSTOM SENDMUX CHANGES END
                 response.not_created.append(
                     id,
                     SetError::new(SetErrorType::OverQuota).with_description(concat!(
@@ -136,10 +290,15 @@ impl EmailSubmissionSet for Server {
             }
 
             match self
-                .send_message(account_id, &response, instance, object)
+                // CUSTOM SENDMUX CHANGES START - Pass the immutable retry identity into submission creation.
+                .send_message(account_id, &response, instance, object, key, has_room)
                 .await?
             {
-                Ok(submission) => {
+                Ok(SubmissionResult {
+                    submission,
+                    committed,
+                }) => {
+                    // CUSTOM SENDMUX CHANGES END
                     // Add id mapping
                     success_email_ids.insert(
                         id.clone(),
@@ -153,6 +312,24 @@ impl EmailSubmissionSet for Server {
                         UndoStatus::Final => email_submission::UndoStatus::Final,
                         UndoStatus::Canceled => email_submission::UndoStatus::Canceled,
                     };
+
+                    // CUSTOM SENDMUX CHANGES START - The queue transaction wrote this archive and index.
+                    if let Some((document_id, change_id)) = committed {
+                        if let Some(change_id) = change_id {
+                            response.new_state = State::Exact(change_id).into();
+                            committed_creates += 1;
+                        } else {
+                            response.new_state = self
+                                .get_state(account_id, SyncCollection::EmailSubmission)
+                                .await?
+                                .into();
+                        }
+                        response
+                            .created
+                            .insert(id, submission_response(document_id, send_at, undo_status));
+                        continue;
+                    }
+                    // CUSTOM SENDMUX CHANGES END
 
                     // Insert record
                     let slot = batch.reserve_document_id(account_id, Collection::EmailSubmission);
@@ -376,26 +553,12 @@ impl EmailSubmissionSet for Server {
             .into();
 
             for (id, slot, send_at, undo_status, _) in pending_creates {
+                // CUSTOM SENDMUX CHANGES START - Use the same standard response for both commit paths.
                 response.created.insert(
                     id,
-                    Value::Object(
-                        Map::with_capacity(3)
-                            .with_key_value(
-                                EmailSubmissionProperty::Id,
-                                Value::Element(Id::from(assigned_ids.slot(slot)).into()),
-                            )
-                            .with_key_value(
-                                EmailSubmissionProperty::SendAt,
-                                Value::Element(EmailSubmissionValue::Date(
-                                    UTCDate::from_timestamp(send_at as i64),
-                                )),
-                            )
-                            .with_key_value(
-                                EmailSubmissionProperty::UndoStatus,
-                                Value::Element(EmailSubmissionValue::UndoStatus(undo_status)),
-                            ),
-                    ),
+                    submission_response(assigned_ids.slot(slot), send_at, undo_status),
                 );
+                // CUSTOM SENDMUX CHANGES END
             }
         }
 
@@ -452,7 +615,11 @@ impl EmailSubmissionSet for Server {
         response: &SetResponse<email_submission::EmailSubmission>,
         instance: &Arc<ServerInstance>,
         object: Value<'_, EmailSubmissionProperty, EmailSubmissionValue>,
-    ) -> trc::Result<Result<EmailSubmission, SetError<EmailSubmissionProperty>>> {
+        // CUSTOM SENDMUX CHANGES START - Bind creation and replay to the same key.
+        key: Option<[u8; 64]>,
+        has_room: bool,
+    ) -> trc::Result<Result<SubmissionResult, SetError<EmailSubmissionProperty>>> {
+        // CUSTOM SENDMUX CHANGES END
         let mut submission = EmailSubmission {
             email_id: u32::MAX,
             identity_id: u32::MAX,
@@ -709,6 +876,27 @@ impl EmailSubmissionSet for Server {
             now()
         };
 
+        // CUSTOM SENDMUX CHANGES START - Validate SMTP's ENVID and check for a committed receipt.
+        let key = key.filter(|key| {
+            mail_from
+                .env_id
+                .as_deref()
+                .is_some_and(|envid| envid.as_bytes() == key)
+        });
+        if let Some(key) = &key {
+            if let Some(result) = existing_submission(self, account_id, key, &submission).await? {
+                return Ok(result);
+            }
+        }
+        if !has_room {
+            return Ok(Err(SetError::new(SetErrorType::OverQuota)
+                .with_description(concat!(
+                    "There are too many email submissions, ",
+                    "please delete some before adding a new one."
+                ))));
+        }
+        // CUSTOM SENDMUX CHANGES END
+
         // Obtain raw message
         let Some(blob) = self
             .fetch_blob(
@@ -755,84 +943,115 @@ impl EmailSubmissionSet for Server {
         );
 
         // Spawn SMTP session to avoid overflowing the stack
+        // CUSTOM SENDMUX CHANGES START - Keep the prepared JMAP receipt with the synchronous queue commit.
+        let server = self.clone();
         let handle = tokio::spawn(async move {
             // MAIL FROM
             let _ = session.handle_mail_from(mail_from).await;
             if let Some(error) = session.has_failed() {
-                return Err(SetError::new(SetErrorType::ForbiddenMailFrom)
-                    .with_description(format!("Server rejected MAIL-FROM: {}", error.trim())));
+                if key.is_some() && error.starts_with('4') {
+                    return Err(temporary_submission_failure(
+                        "Temporary submission MAIL FROM failure",
+                    ));
+                }
+                return Ok(Err(SetError::new(SetErrorType::ForbiddenMailFrom)
+                    .with_description(format!(
+                        "Server rejected MAIL-FROM: {}",
+                        error.trim()
+                    ))));
             }
 
             // RCPT TO
-            let mut responses = Vec::new();
             let mut has_success = false;
             session.params.rcpt_errors_wait = Duration::from_secs(0);
             for rcpt in rcpt_to {
-                let addr = rcpt.address.clone();
+                let addr = rcpt.address.to_string();
                 let _ = session.handle_rcpt_to(rcpt).await;
                 let response = session.has_failed();
-                if response.is_none() {
-                    has_success = true;
+                if key.is_some()
+                    && response
+                        .as_deref()
+                        .is_some_and(|reply| reply.starts_with('4'))
+                {
+                    return Err(temporary_submission_failure(
+                        "Temporary submission RCPT TO failure",
+                    ));
                 }
-                responses.push((addr, response));
+                has_success |= response.is_none();
+                submission.delivery_status.append(
+                    addr,
+                    DeliveryStatus {
+                        delivered: if response.is_none() {
+                            Delivered::Unknown
+                        } else {
+                            Delivered::No
+                        },
+                        smtp_reply: response.unwrap_or_else(|| QUEUED_REPLY.to_string()),
+                        displayed: false,
+                    },
+                );
             }
+            submission.undo_status = if has_success {
+                UndoStatus::Pending
+            } else {
+                UndoStatus::Final
+            };
+            let mut receipt = key.map(|key| SubmissionReceipt {
+                account_id,
+                key,
+                submission: submission.clone(),
+                committed: None,
+            });
 
             // DATA
             if has_success {
                 session.data.message = message;
                 session.data.message_memory = Some(message_memory);
-                let response = session.queue_message(origin).await;
+                let response = match &mut receipt {
+                    Some(receipt) => session.queue_message_with_receipt(origin, receipt).await,
+                    None => session.queue_message(origin).await,
+                };
+                if let Some(mut receipt) = receipt {
+                    if let Some(committed) = receipt.committed.take() {
+                        return finish_receipt(&server, receipt, committed).await;
+                    }
+                    if response.first() == Some(&b'4') {
+                        return Err(temporary_submission_failure(
+                            "Temporary submission queue failure",
+                        ));
+                    }
+                }
                 if let smtp::core::State::Accepted(queue_id) = session.state {
-                    Ok((responses, Some(queue_id)))
+                    submission.queue_id = Some(queue_id);
                 } else {
-                    Err(
-                        SetError::new(SetErrorType::ForbiddenToSend).with_description(format!(
+                    return Ok(Err(SetError::new(SetErrorType::ForbiddenToSend)
+                        .with_description(format!(
                             "Server rejected DATA: {}",
                             std::str::from_utf8(&response).unwrap().trim()
-                        )),
-                    )
+                        ))));
                 }
-            } else {
-                Ok((responses, None))
+            } else if let Some(receipt) = receipt {
+                // A policy rejection has a submission to replay, but no queue entry.
+                let mut batch = BatchBuilder::new();
+                let slot = receipt.stage(&mut batch, None)?;
+                let committed = server.commit_batch(batch).await.map(|assigned| {
+                    (
+                        assigned.slot(slot),
+                        assigned.last_change_id(account_id, SyncCollection::EmailSubmission),
+                    )
+                });
+                return finish_receipt(&server, receipt, committed).await;
             }
+
+            Ok(Ok(SubmissionResult {
+                submission,
+                committed: None,
+            }))
         });
 
         match handle.await {
-            Ok(Ok((responses, queue_id))) => {
-                // Set queue ID
-                if let Some(queue_id) = queue_id {
-                    submission.queue_id = Some(queue_id);
-                }
-
-                // Set responses
-                submission.undo_status = if submission.queue_id.is_some() {
-                    UndoStatus::Pending
-                } else {
-                    UndoStatus::Final
-                };
-                submission.delivery_status = responses
-                    .into_iter()
-                    .map(|(addr, response)| {
-                        (
-                            addr.to_string(),
-                            DeliveryStatus {
-                                delivered: if response.is_none() {
-                                    Delivered::Unknown
-                                } else {
-                                    Delivered::No
-                                },
-                                smtp_reply: response
-                                    .map(|s| s.to_string())
-                                    .unwrap_or_else(|| QUEUED_REPLY.to_string()),
-                                displayed: false,
-                            },
-                        )
-                    })
-                    .collect();
-
-                Ok(Ok(submission))
-            }
-            Ok(Err(err)) => Ok(Err(err)),
+            Ok(result) => result,
+            // CUSTOM SENDMUX CHANGES END
             Err(err) => Err(trc::EventType::Server(trc::ServerEvent::ThreadError)
                 .reason(err)
                 .caused_by(trc::location!())

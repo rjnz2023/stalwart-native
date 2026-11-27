@@ -73,6 +73,11 @@ use types::{
     type_state::{DataType, StateChange},
 };
 
+// CUSTOM SENDMUX CHANGES START - Account-scoped draft operations on standard Email/set.
+use crate::{changes::state::StateManager, email::draft_operation};
+use jmap_proto::object::email::{SendmuxDraftAction, SendmuxDraftResult};
+// CUSTOM SENDMUX CHANGES END
+
 pub trait EmailSet: Sync + Send {
     fn email_set(
         &self,
@@ -93,6 +98,52 @@ impl EmailSet for Server {
     ) -> trc::Result<SetResponse<Email>> {
         // Prepare response
         let account_id = request.account_id.document_id();
+        // CUSTOM SENDMUX CHANGES START - Reconcile a draft without loading the mailbox cache.
+        let draft_operation = request.arguments.sendmux_draft.take();
+        if let Some(operation) = &draft_operation {
+            draft_operation::validate(&request, access_token, operation)?;
+            if operation.action == SendmuxDraftAction::Delete {
+                let mut response =
+                    SetResponse::from_request(&request, self.core.jmap.set_max_objects)?
+                        .with_state(
+                            self.assert_state(
+                                account_id,
+                                SyncCollection::Email,
+                                &request.if_in_state,
+                            )
+                            .await?,
+                        );
+                response.sendmux_draft =
+                    Some(draft_operation::delete(self, access_token, operation).await?);
+                response.new_state = self
+                    .get_state(account_id, SyncCollection::Email)
+                    .await?
+                    .into();
+                return Ok(response);
+            }
+            let receipt = draft_operation::lookup(self, account_id, operation).await?;
+            if operation.action == SendmuxDraftAction::Get
+                || !matches!(receipt, SendmuxDraftResult::Absent)
+            {
+                let mut response =
+                    SetResponse::from_request(&request, self.core.jmap.set_max_objects)?
+                        .with_state(
+                            self.assert_state(
+                                account_id,
+                                SyncCollection::Email,
+                                &request.if_in_state,
+                            )
+                            .await?,
+                        );
+                if let Some((creation_id, _)) = request.unwrap_create().into_iter().next() {
+                    record_draft_replay(&mut response, creation_id, receipt);
+                } else {
+                    response.sendmux_draft = Some(receipt);
+                }
+                return Ok(response);
+            }
+        }
+        // CUSTOM SENDMUX CHANGES END
         let mut metadata_writer = MetadataWriter::new(
             ObjectMetadata::new(self, access_token, using, MetadataType::Email),
             account_id,
@@ -1071,7 +1122,15 @@ impl EmailSet for Server {
             };
 
             // Ingest message
-            if let (Some(parsed), None) = (&message, &ingest_metadata) {
+            // CUSTOM SENDMUX CHANGES START - Use a dedicated write batch for the keyed draft.
+            if draft_operation.is_some() && !keywords.contains(&Keyword::Draft) {
+                response.invalid_property_create(id, EmailProperty::Keywords);
+                continue 'create;
+            }
+            if draft_operation.is_none()
+                && let (Some(parsed), None) = (&message, &ingest_metadata)
+            {
+                // CUSTOM SENDMUX CHANGES END
                 let key = if grouping {
                     ThreadKey::new(parsed)
                 } else {
@@ -1124,22 +1183,42 @@ impl EmailSet for Server {
                     recheck.finish(self, session.session_id).await;
                     return Err(err);
                 }
-                let result = self
-                    .email_ingest(IngestEmail {
-                        raw_message: &raw_message,
-                        message: message.as_ref(),
-                        blob_hash: None,
-                        access_token: import_access_token.as_ref().unwrap_or(access_token),
-                        mailbox_ids: mailboxes,
-                        keywords,
-                        received_at,
-                        source: IngestSource::Jmap {
-                            train_classifier: true,
-                        },
-                        metadata: ingest_metadata,
-                        session_id: session.session_id,
-                    })
-                    .await;
+                // CUSTOM SENDMUX CHANGES START - Make a simultaneous operation return the committed receipt.
+                let input = IngestEmail {
+                    raw_message: &raw_message,
+                    message: message.as_ref(),
+                    blob_hash: None,
+                    access_token: import_access_token.as_ref().unwrap_or(access_token),
+                    mailbox_ids: mailboxes,
+                    keywords,
+                    received_at,
+                    source: IngestSource::Jmap {
+                        train_classifier: true,
+                    },
+                    metadata: ingest_metadata,
+                    session_id: session.session_id,
+                };
+                let result = if let Some(operation) = &draft_operation {
+                    let result = draft_operation::create(self, input, operation).await;
+                    if result.as_ref().is_err_and(|err| err.is_assertion_failure()) {
+                        let receipt = draft_operation::lookup(self, account_id, operation).await?;
+                        if !matches!(receipt, SendmuxDraftResult::Absent) {
+                            record_draft_replay(&mut response, id, receipt);
+                            return Ok(response);
+                        }
+                    }
+                    if let Ok(email) = &result {
+                        let email_id = Id::from_parts(email.thread_id, email.document_id);
+                        response.sendmux_draft = Some(SendmuxDraftResult::Created {
+                            email_id,
+                            current_email_id: email_id,
+                        });
+                    }
+                    result
+                } else {
+                    self.email_ingest(input).await
+                };
+                // CUSTOM SENDMUX CHANGES END
                 grouped.results.push((id, result));
             }
             if let Err(err) = record(
@@ -1805,6 +1884,27 @@ impl EmailSet for Server {
         Ok(response)
     }
 }
+
+// CUSTOM SENDMUX CHANGES START - Resolve the standard creation ID on an idempotent replay.
+fn record_draft_replay(
+    response: &mut SetResponse<Email>,
+    creation_id: String,
+    receipt: SendmuxDraftResult,
+) {
+    if let SendmuxDraftResult::Created {
+        current_email_id, ..
+    } = &receipt
+    {
+        response.created.insert(
+            creation_id,
+            jmap_tools::Map::with_capacity(1)
+                .with_key_value(EmailProperty::Id, *current_email_id)
+                .into(),
+        );
+    }
+    response.sendmux_draft = Some(receipt);
+}
+// CUSTOM SENDMUX CHANGES END
 
 async fn flush(
     server: &Server,

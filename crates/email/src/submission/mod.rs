@@ -53,6 +53,9 @@ pub struct DeliveryStatus {
 }
 
 pub const QUEUED_REPLY: &str = "250 2.1.5 Queued";
+// CUSTOM SENDMUX CHANGES START - Managed receipts live with the source email.
+pub const MANAGED_SUBMISSION_FIELD: u8 = 249;
+// CUSTOM SENDMUX CHANGES END
 
 #[derive(rkyv::Archive, rkyv::Deserialize, rkyv::Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct DeliveryResults(pub Box<[DeliveryResult]>);

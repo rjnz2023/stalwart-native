@@ -21,6 +21,9 @@ mod contention;
 #[path = "../../../../../stalwart-tests/unit/jmap/src/email/patch.rs"]
 mod patch;
 pub mod copy;
+// CUSTOM SENDMUX CHANGES START - Account-scoped draft receipts.
+mod draft_operation;
+// CUSTOM SENDMUX CHANGES END
 pub mod get;
 mod grouped;
 pub mod import;

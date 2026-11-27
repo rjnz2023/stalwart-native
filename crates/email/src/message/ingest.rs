@@ -99,6 +99,12 @@ impl PendingEmail {
     pub fn document_id(&self) -> PendingId {
         PendingId::Slot(self.document_slot)
     }
+
+    // CUSTOM SENDMUX CHANGES START - Record the original thread ID with a draft receipt.
+    pub fn thread_id(&self) -> PendingId {
+        self.thread_id
+    }
+    // CUSTOM SENDMUX CHANGES END
 }
 
 pub struct IngestEmail<'x> {

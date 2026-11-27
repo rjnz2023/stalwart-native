@@ -585,6 +585,56 @@ pub struct EmailQueryArguments {
     pub collapse_threads: Option<bool>,
 }
 
+// CUSTOM SENDMUX CHANGES START - Carry a private draft operation on Email/set.
+#[derive(Debug, Clone, Default)]
+pub struct EmailSetArguments {
+    pub sendmux_draft: Option<SendmuxDraftOperation>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SendmuxDraftOperation {
+    pub action: SendmuxDraftAction,
+    pub request_key: String,
+    pub fingerprint: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SendmuxDraftAction {
+    Create,
+    Get,
+    Delete,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum SendmuxDraftResult {
+    Absent,
+    Created {
+        #[serde(rename = "emailId")]
+        email_id: Id,
+        #[serde(rename = "currentEmailId")]
+        current_email_id: Id,
+    },
+    Deleted,
+}
+
+impl<'de> DeserializeArguments<'de> for EmailSetArguments {
+    fn deserialize_argument<A>(&mut self, key: &str, map: &mut A) -> Result<(), A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        if key == "xSendmuxDraft" {
+            self.sendmux_draft = map.next_value()?;
+        } else {
+            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+        }
+        Ok(())
+    }
+}
+// CUSTOM SENDMUX CHANGES END
+
 #[derive(Debug, Clone, Default)]
 pub struct EmailParseArguments {
     pub body_properties: Option<Vec<MaybeInvalid<EmailProperty>>>,
@@ -682,7 +732,9 @@ impl JmapObject for Email {
 
     type GetArguments = EmailGetArguments;
 
-    type SetArguments<'de> = ();
+    // CUSTOM SENDMUX CHANGES START - Parse the draft operation only on Email/set.
+    type SetArguments<'de> = EmailSetArguments;
+    // CUSTOM SENDMUX CHANGES END
 
     type QueryArguments = EmailQueryArguments;
 
