@@ -124,6 +124,13 @@ pub async fn validate_account(
                     .values()
                     .find(|c| c.credential_id() == credential_id)
                 {
+                    // CUSTOM SENDMUX CHANGES START - Keep a migrated key's lookup marker on description edits.
+                    if let (Credential::AppPassword(new_sc), Credential::AppPassword(old_sc)) =
+                        (&mut *credential, old_credential)
+                    {
+                        common::auth::credential::keep_legacy_mailbox_marker(old_sc, new_sc);
+                    }
+                    // CUSTOM SENDMUX CHANGES END
                     if credential != old_credential {
                         match (credential, old_credential) {
                             (

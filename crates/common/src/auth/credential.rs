@@ -82,6 +82,31 @@ pub fn mailbox_key_lookup(secret: &str) -> Option<MailboxKeyLookup> {
     })
 }
 
+// A migrated 0.16 key is found only through the marker in its description,
+// so a description edit must not drop it.
+pub fn keep_legacy_mailbox_marker(old: &SecondaryCredential, new: &mut SecondaryCredential) {
+    // An empty description is left for validation to reject.
+    if old.secret.starts_with(MAILBOX_KEY_LOOKUP_PREFIX) || new.description.is_empty() {
+        return;
+    }
+    // URL-safe base64 of a SHA-256 digest is 43 characters.
+    for (start, _) in old.description.match_indices(MAILBOX_KEY_LOOKUP_PREFIX) {
+        if let Some(marker) = old
+            .description
+            .get(start..start + MAILBOX_KEY_LOOKUP_PREFIX.len() + 43)
+            .filter(|marker| {
+                marker[MAILBOX_KEY_LOOKUP_PREFIX.len()..]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            })
+            && !new.description.contains(marker)
+        {
+            new.description.push(' ');
+            new.description.push_str(marker);
+        }
+    }
+}
+
 #[cfg(test)]
 mod mailbox_key_tests {
     use super::*;
@@ -124,6 +149,45 @@ mod mailbox_key_tests {
         assert_eq!(matches(&key, &migrated).as_deref(), Some("$argon2id$stored"));
         // Same selector, different key: the full-key marker must not match.
         assert_eq!(matches(&other, &migrated), None);
+    }
+
+    #[test]
+    fn description_edit_keeps_legacy_marker() {
+        let key = key('a', 'A');
+        let old = credential(format!("Team t — {}", marker(&key)), "$argon2id$stored");
+
+        let mut renamed = credential("Laptop".into(), "$argon2id$stored");
+        keep_legacy_mailbox_marker(&old, &mut renamed);
+        assert_eq!(renamed.description, format!("Laptop {}", marker(&key)));
+        assert_eq!(matches(&key, &renamed).as_deref(), Some("$argon2id$stored"));
+
+        // Clearing is left empty, so validation still rejects it.
+        let mut cleared = credential(String::new(), "$argon2id$stored");
+        keep_legacy_mailbox_marker(&old, &mut cleared);
+        assert_eq!(cleared.description, "");
+
+        // Every complete marker is kept, not only the first occurrence.
+        let other = marker(&self::key('z', 'A'));
+        let two = credential(
+            format!("{MAILBOX_KEY_LOOKUP_PREFIX}x {other} {}", marker(&key)),
+            "$argon2id$stored",
+        );
+        let mut renamed_two = credential("Laptop".into(), "$argon2id$stored");
+        keep_legacy_mailbox_marker(&two, &mut renamed_two);
+        assert_eq!(renamed_two.description, format!("Laptop {other} {}", marker(&key)));
+        assert_eq!(matches(&key, &renamed_two).as_deref(), Some("$argon2id$stored"));
+
+        // An edit that already keeps the marker is left as written.
+        let mut kept = credential(format!("{} Laptop", marker(&key)), "$argon2id$stored");
+        keep_legacy_mailbox_marker(&old, &mut kept);
+        assert_eq!(kept.description, format!("{} Laptop", marker(&key)));
+
+        // 1.x credentials do not depend on their description.
+        let prefix = mailbox_key_lookup(&key).unwrap().into_prefix();
+        let native_old = credential(marker(&key), &format!("{prefix}$argon2id$stored"));
+        let mut native = credential("Laptop".into(), &format!("{prefix}$argon2id$stored"));
+        keep_legacy_mailbox_marker(&native_old, &mut native);
+        assert_eq!(native.description, "Laptop");
     }
 
     #[test]

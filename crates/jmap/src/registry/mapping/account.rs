@@ -22,7 +22,7 @@ use common::{
         AccessToken,
         Permissions,
         // CUSTOM SENDMUX CHANGES START - Validate the supplied mailbox key format.
-        credential::{ApiKey, AppPassword, mailbox_key_lookup},
+        credential::{ApiKey, AppPassword, keep_legacy_mailbox_marker, mailbox_key_lookup},
         // CUSTOM SENDMUX CHANGES END
         permissions::BuildPermissions,
     },
@@ -683,6 +683,14 @@ pub(crate) async fn account_set(
                         set.response.not_updated.append(id, err);
                         continue 'outer;
                     }
+
+                    // CUSTOM SENDMUX CHANGES START - Keep a migrated key's lookup marker on description edits.
+                    if let (Credential::AppPassword(new_sc), Credential::AppPassword(old_sc)) =
+                        (&mut credential, &*old_credential)
+                    {
+                        keep_legacy_mailbox_marker(old_sc, new_sc);
+                    }
+                    // CUSTOM SENDMUX CHANGES END
 
                     *old_credential = credential;
 
