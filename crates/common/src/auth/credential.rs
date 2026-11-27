@@ -5,6 +5,9 @@
  */
 
 use encodify::{base32::STALWART, base64::URL_SAFE_NO_PAD};
+// CUSTOM SENDMUX CHANGES START - Select one mailbox key before password verification.
+use sha2::{Digest, Sha256};
+// CUSTOM SENDMUX CHANGES END
 use store::{
     U32_LEN,
     rand::{self},
@@ -22,6 +25,19 @@ pub struct AppPassword {
     pub credential_id: u32,
     pub secret: [u8; 18],
 }
+
+// CUSTOM SENDMUX CHANGES START - Match the application's mailbox key format.
+pub fn mailbox_key_lookup(secret: &str) -> Option<String> {
+    let suffix = secret.strip_prefix("smx_mbx_")?;
+    (suffix.len() == 32 && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())).then(|| {
+        // Only select candidates. The password hash verifies the entire key.
+        format!(
+            "sendmux-smx-mbx-sha256:{}:",
+            URL_SAFE_NO_PAD.encode(Sha256::digest(&suffix.as_bytes()[..16]))
+        )
+    })
+}
+// CUSTOM SENDMUX CHANGES END
 
 impl ApiKey {
     pub fn new(account_id: u32, credential_id: u32) -> Self {

@@ -7,8 +7,13 @@
 use crate::{
     Server,
     auth::{
-        AccessToken, AuthRequest, DomainCache, TokenScope,
-        credential::{ApiKey, AppPassword},
+        AccessToken,
+        AuthRequest,
+        DomainCache,
+        TokenScope,
+        // CUSTOM SENDMUX CHANGES START - Resolve the mailbox key before shared verification.
+        credential::{ApiKey, AppPassword, mailbox_key_lookup},
+        // CUSTOM SENDMUX CHANGES END
         oauth::{
             GrantType,
             pages::PagesClientId,
@@ -37,6 +42,14 @@ pub struct Authenticated {
     pub access_token: AccessToken,
     pub expires_in: Option<u64>,
 }
+
+// CUSTOM SENDMUX CHANGES START - Mailbox keys carry no server credential ID.
+#[derive(Clone, Copy)]
+enum CredentialLookup<'a> {
+    Id(u32),
+    MailboxKey(&'a str),
+}
+// CUSTOM SENDMUX CHANGES END
 
 pub struct UsernameParts {
     pub account: Username,
@@ -210,7 +223,19 @@ impl Server {
         let domain = self.resolve_domain(auth_as_domain).await?;
 
         // Authenticate app passwords
-        if let Some(app_pass) = AppPassword::parse(secret) {
+        // CUSTOM SENDMUX CHANGES START - Recognise supplied mailbox keys as app passwords.
+        let app_pass = AppPassword::parse(secret);
+        let mailbox_lookup = mailbox_key_lookup(secret);
+        let app_credential = match (&app_pass, mailbox_lookup.as_deref()) {
+            (Some(pass), _) => Some((
+                CredentialLookup::Id(pass.credential_id),
+                pass.secret.as_slice(),
+            )),
+            (_, Some(lookup)) => Some((CredentialLookup::MailboxKey(lookup), secret.as_bytes())),
+            _ => None,
+        };
+        if let Some((lookup, secret)) = app_credential {
+            // CUSTOM SENDMUX CHANGES END
             if username.is_master() {
                 return Err(trc::AuthEvent::Failed
                     .into_err()
@@ -223,8 +248,10 @@ impl Server {
             {
                 self.validate_credential(
                     account_id,
-                    app_pass.credential_id,
-                    app_pass.secret.as_ref(),
+                    // CUSTOM SENDMUX CHANGES START - Verify either app-password format.
+                    lookup,
+                    secret,
+                    // CUSTOM SENDMUX CHANGES END
                     req.remote_ip,
                     req.session_id,
                 )
@@ -383,7 +410,9 @@ impl Server {
             return self
                 .validate_credential(
                     key.account_id,
-                    key.credential_id,
+                    // CUSTOM SENDMUX CHANGES START - Keep bearer keys on ID lookup.
+                    CredentialLookup::Id(key.credential_id),
+                    // CUSTOM SENDMUX CHANGES END
                     key.secret.as_ref(),
                     req.remote_ip,
                     req.session_id,
@@ -694,7 +723,9 @@ impl Server {
     async fn validate_credential(
         &self,
         account_id: u32,
-        credential_id: u32,
+        // CUSTOM SENDMUX CHANGES START - Support lookup by an ID or a mailbox-key digest.
+        lookup: CredentialLookup<'_>,
+        // CUSTOM SENDMUX CHANGES END
         secret: &[u8],
         remote_ip: IpAddr,
         span_id: u64,
@@ -705,8 +736,9 @@ impl Server {
             .await?
             .and_then(|account| account.into_user())
         {
-            // Find credential by credential_id
-            let mut authenticated = false;
+            // CUSTOM SENDMUX CHANGES START - Preserve the ID of the verified credential.
+            let mut authenticated = None;
+            // CUSTOM SENDMUX CHANGES END
             for (credential, credential_type) in
                 account.credentials.iter().filter_map(|credential| {
                     credential
@@ -714,14 +746,34 @@ impl Server {
                         .map(|secondary_credential| (secondary_credential, credential))
                 })
             {
-                if credential.credential_id.document_id() == credential_id {
+                // CUSTOM SENDMUX CHANGES START - Select the stored hash before verifying it.
+                let credential_id = credential.credential_id.document_id();
+                if let Some(secret_hash) = match lookup {
+                    CredentialLookup::Id(id) if credential_id == id => {
+                        Some(credential.secret.as_str())
+                    }
+                    CredentialLookup::MailboxKey(prefix)
+                        if matches!(credential_type, Credential::AppPassword(_)) =>
+                    {
+                        credential.secret.strip_prefix(prefix)
+                    }
+                    _ => None,
+                } {
+                    // CUSTOM SENDMUX CHANGES END
                     if !verify_secret_hash(
                         &self.inner.data.password_verifier,
-                        &credential.secret,
+                        // CUSTOM SENDMUX CHANGES START - Feed the original hash to the upstream verifier.
+                        secret_hash,
+                        // CUSTOM SENDMUX CHANGES END
                         secret,
                     )
                     .await?
                     {
+                        // CUSTOM SENDMUX CHANGES START - Try other keys with the same selector.
+                        if matches!(lookup, CredentialLookup::MailboxKey(_)) {
+                            continue;
+                        }
+                        // CUSTOM SENDMUX CHANGES END
                         return Err(trc::AuthEvent::Failed
                             .into_err()
                             .ctx(trc::Key::AccountName, account.name)
@@ -758,12 +810,16 @@ impl Server {
                         }
                     );
 
-                    authenticated = true;
+                    // CUSTOM SENDMUX CHANGES START - Use the matched credential's scope.
+                    authenticated = Some(credential_id);
+                    // CUSTOM SENDMUX CHANGES END
                     break;
                 }
             }
 
-            if authenticated {
+            // CUSTOM SENDMUX CHANGES START - Issue the token for the verified credential ID.
+            if let Some(credential_id) = authenticated {
+                // CUSTOM SENDMUX CHANGES END
                 let token = self
                     .access_token_from_account(account_id, structs::Account::User(account))
                     .await?;
@@ -774,7 +830,15 @@ impl Server {
                 Err(trc::AuthEvent::Failed
                     .into_err()
                     .ctx(trc::Key::AccountId, account_id)
-                    .ctx(trc::Key::Id, credential_id)
+                    // CUSTOM SENDMUX CHANGES START - Include the requested ID for native credentials.
+                    .ctx_opt(
+                        trc::Key::Id,
+                        match lookup {
+                            CredentialLookup::Id(id) => Some(id),
+                            CredentialLookup::MailboxKey(_) => None,
+                        },
+                    )
+                    // CUSTOM SENDMUX CHANGES END
                     .ctx(trc::Key::SpanId, span_id)
                     .reason("Credential not found for account"))
             }

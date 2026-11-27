@@ -19,15 +19,22 @@ use crate::{
 };
 use common::{
     auth::{
-        AccessToken, Permissions,
-        credential::{ApiKey, AppPassword},
+        AccessToken,
+        Permissions,
+        // CUSTOM SENDMUX CHANGES START - Validate the supplied mailbox key format.
+        credential::{ApiKey, AppPassword, mailbox_key_lookup},
+        // CUSTOM SENDMUX CHANGES END
         permissions::BuildPermissions,
     },
     cache::invalidate::CacheInvalidationBuilder,
     ipc::CacheInvalidation,
 };
 use compact_str::{CompactString, format_compact};
-use directory::core::secret::{SecretVerificationResult, hash_secret, verify_mfa_secret_hash};
+// CUSTOM SENDMUX CHANGES START - Detect duplicate mailbox keys among matching candidates.
+use directory::core::secret::{
+    SecretVerificationResult, hash_secret, verify_mfa_secret_hash, verify_secret_hash,
+};
+// CUSTOM SENDMUX CHANGES END
 use jmap_proto::{error::set::SetError, request::MaybeInvalid, types::state::State};
 use jmap_tools::{JsonPointer, JsonPointerItem, Key, Map, Value};
 use registry::{
@@ -35,7 +42,10 @@ use registry::{
         IntoValue, JsonPointerPatch, MaybeUnpatched, RegistryJsonPatch, RegistryValue, ValueOptions,
     },
     schema::{
+        // CUSTOM SENDMUX CHANGES START - Require the admin API's impersonation permission.
+        enums::Permission,
         enums::{CredentialType, StorageQuota},
+        // CUSTOM SENDMUX CHANGES END
         prelude::{MASKED_PASSWORD, Object, ObjectInner, ObjectType, Property},
         structs::{
             Account, AccountPassword, AccountSettings, Credential, CredentialPermissions, OtpAuth,
@@ -390,7 +400,36 @@ pub(crate) async fn account_set(
                     }
                 }
 
-                'outer: for (id, value) in set.create.drain() {
+                // CUSTOM SENDMUX CHANGES START - Consume a supplied secret on admin AppPassword creation only.
+                'outer: for (id, mut value) in set.create.drain() {
+                    let mailbox_key = if set.object_type == ObjectType::AppPassword
+                        && let Some(secret) = value
+                            .as_object_mut()
+                            .and_then(|obj| obj.remove(&Key::Property(Property::Secret)))
+                    {
+                        if !set.access_token.has_permission(Permission::Impersonate) {
+                            set.response.not_created.append(id, SetError::forbidden());
+                            continue 'outer;
+                        }
+                        let candidate = match secret {
+                            Value::Str(secret) => mailbox_key_lookup(secret.as_ref())
+                                .map(|lookup| (secret.into_owned(), lookup)),
+                            _ => None,
+                        };
+                        let Some(candidate) = candidate else {
+                            set.response.not_created.append(
+                                id,
+                                SetError::invalid_properties()
+                                    .with_property(Property::Secret)
+                                    .with_description("Invalid mailbox key format."),
+                            );
+                            continue 'outer;
+                        };
+                        Some(candidate)
+                    } else {
+                        None
+                    };
+                    // CUSTOM SENDMUX CHANGES END
                     let mut credential = SecondaryCredential::default();
 
                     // Patch object
@@ -435,20 +474,62 @@ pub(crate) async fn account_set(
                                 continue 'outer;
                             }
 
+                            // CUSTOM SENDMUX CHANGES START - Keep one revocable credential per supplied secret.
+                            if let Some((secret, lookup)) = &mailbox_key {
+                                for existing_hash in
+                                    account.credentials.values().filter_map(|item| {
+                                        if let Credential::AppPassword(pass) = item {
+                                            pass.secret.strip_prefix(lookup)
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                {
+                                    if verify_secret_hash(
+                                        &set.server.inner.data.password_verifier,
+                                        existing_hash,
+                                        secret.as_bytes(),
+                                    )
+                                    .await
+                                    .caused_by(trc::location!())?
+                                    {
+                                        set.response.not_created.append(
+                                            id,
+                                            SetError::invalid_properties()
+                                                .with_property(Property::Secret)
+                                                .with_description("Mailbox key already exists."),
+                                        );
+                                        continue 'outer;
+                                    }
+                                }
+                            }
+                            // CUSTOM SENDMUX CHANGES END
+
                             // Assign id
                             last_credential_id += 1;
                             app_pass_total += 1;
                             credential.credential_id = last_credential_id.into();
 
-                            // Generate App password and hash secret
-                            let app_pass = AppPassword::new(last_credential_id as u32);
-                            credential.secret = hash_secret(
+                            // CUSTOM SENDMUX CHANGES START - Hash a supplied key with the configured password algorithm.
+                            let (secret, mut stored_secret, revealed) = match mailbox_key {
+                                Some((secret, lookup)) => {
+                                    (secret.as_bytes().to_vec(), lookup, secret)
+                                }
+                                None => {
+                                    let pass = AppPassword::new(last_credential_id as u32);
+                                    (pass.secret.to_vec(), String::new(), pass.build())
+                                }
+                            };
+                            let hash = hash_secret(
                                 &set.server.inner.data.password_verifier,
                                 set.server.core.network.security.password_hash_algorithm,
-                                app_pass.secret.to_vec(),
+                                secret,
                             )
                             .await
                             .caused_by(trc::location!())?;
+                            stored_secret.push_str(&hash);
+                            credential.secret = stored_secret;
+                            // CUSTOM SENDMUX CHANGES END
 
                             // Add credential to account
                             account
@@ -464,10 +545,9 @@ pub(crate) async fn account_set(
                                             last_credential_id.into(),
                                         )),
                                     ),
-                                    (
-                                        Key::Property(Property::Secret),
-                                        Value::Str(app_pass.build().into()),
-                                    ),
+                                    // CUSTOM SENDMUX CHANGES START - Keep the one-time create response compatible.
+                                    (Key::Property(Property::Secret), Value::Str(revealed.into())),
+                                    // CUSTOM SENDMUX CHANGES END
                                 ])),
                             );
                         }
