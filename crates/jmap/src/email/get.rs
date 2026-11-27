@@ -179,10 +179,17 @@ impl EmailGet for Server {
                 Collection::Email,
             )
             .await?;
-        let cache = self
-            .get_cached_messages(account_id)
-            .await
-            .caused_by(trc::location!())?;
+        // CUSTOM SENDMUX CHANGES START - Refresh before accounting reads changes after the durable counter.
+        let cache = if needs_delivery_queue_id
+            && ids.as_ref().is_some_and(|ids| ids.is_empty())
+            && access_token.is_member(account_id)
+        {
+            self.get_current_messages(account_id).await
+        } else {
+            self.get_cached_messages(account_id).await
+        }
+        .caused_by(trc::location!())?;
+        // CUSTOM SENDMUX CHANGES END
         let access = if access_token.is_member(account_id) {
             MessageAccess::All
         } else {
