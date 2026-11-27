@@ -48,6 +48,9 @@ pub enum EmailField {
     SortKeys,
     Threading,
     DeletedAt,
+    // CUSTOM SENDMUX CHANGES START - Optional origin on SMTP-delivered email only.
+    DeliveryQueueId,
+    // CUSTOM SENDMUX CHANGES END
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +173,9 @@ impl From<EmailField> for u8 {
             EmailField::SortKeys => 72,
             EmailField::Threading => 90,
             EmailField::DeletedAt => 91,
+            // CUSTOM SENDMUX CHANGES START - Reserve a downstream email property key.
+            EmailField::DeliveryQueueId => 0xfe,
+            // CUSTOM SENDMUX CHANGES END
             EmailField::Archive => ARCHIVE_FIELD,
         }
     }

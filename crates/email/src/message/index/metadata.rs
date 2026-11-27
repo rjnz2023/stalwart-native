@@ -40,6 +40,9 @@ impl ArchivedMessageMetadata {
         batch
             .clear(EmailField::Metadata)
             .clear(EmailField::SortKeys)
+            // CUSTOM SENDMUX CHANGES START - Purge delivery origin with the message.
+            .clear(EmailField::DeliveryQueueId)
+            // CUSTOM SENDMUX CHANGES END
             .clear(ValueClass::IndexProperty(IndexPropertyClass::Hash {
                 property: EmailField::Threading.into(),
                 hash: Hash128::from(xxh3_128(

@@ -122,8 +122,8 @@ pub enum IngestSource<'x> {
         envelope_from: &'x str,
         sender_authentication: SenderAuthentication,
         is_spam: bool,
-        // CUSTOM SENDMUX CHANGES START - Count original SMTP deliveries only.
-        count_received: bool,
+        // CUSTOM SENDMUX CHANGES START - Mark and count original SMTP deliveries only.
+        received_queue_id: Option<u64>,
         // CUSTOM SENDMUX CHANGES END
     },
     Jmap {
@@ -863,17 +863,27 @@ impl EmailIngest for Server {
             thread_id: thread_ref,
             ref_ids: &message_ids,
         };
-        // CUSTOM SENDMUX CHANGES START - Persist delivery totals with the stored message.
-        if matches!(
-            params.source,
-            IngestSource::Smtp {
-                count_received: true,
-                ..
-            }
-        ) {
-            use store::write::ReceivedTotal;
+        batch
+            .with_collection(Collection::Email)
+            .create_document(document_slot);
+        // CUSTOM SENDMUX CHANGES START - Commit the delivery origin and totals with the stored message.
+        if let IngestSource::Smtp {
+            received_queue_id: Some(queue_id),
+            ..
+        } = params.source
+        {
+            use store::{
+                Serialize,
+                write::{Archiver, Compression, ReceivedTotal},
+            };
 
             batch
+                .set(
+                    EmailField::DeliveryQueueId,
+                    Archiver::with_compression(queue_id, Compression::None)
+                        .serialize()
+                        .caused_by(trc::location!())?,
+                )
                 .add(ValueClass::ReceivedTotal(ReceivedTotal::Messages), 1)
                 .add(
                     ValueClass::ReceivedTotal(ReceivedTotal::Bytes),
@@ -881,9 +891,6 @@ impl EmailIngest for Server {
                 );
         }
         // CUSTOM SENDMUX CHANGES END
-        batch
-            .with_collection(Collection::Email)
-            .create_document(document_slot);
         // SPDX-SnippetBegin
         // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL

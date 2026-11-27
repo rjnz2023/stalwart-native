@@ -36,6 +36,9 @@ pub enum EmailProperty {
     Keywords,
     Size,
     ReceivedAt,
+    // CUSTOM SENDMUX CHANGES START - Explicit read-only delivery origin.
+    QubricsDeliveryQueueId,
+    // CUSTOM SENDMUX CHANGES END
 
     // Address
     Name,
@@ -251,6 +254,9 @@ impl EmailProperty {
             EmailProperty::PartId => "partId",
             EmailProperty::Preview => "preview",
             EmailProperty::ReceivedAt => "receivedAt",
+            // CUSTOM SENDMUX CHANGES START - Explicit read-only delivery origin.
+            EmailProperty::QubricsDeliveryQueueId => "x:qubricsDeliveryQueueId",
+            // CUSTOM SENDMUX CHANGES END
             EmailProperty::References => "references",
             EmailProperty::ReplyTo => "replyTo",
             EmailProperty::Sender => "sender",
@@ -296,6 +302,9 @@ impl EmailProperty {
         "keywords" => EmailProperty::Keywords,
         "size" => EmailProperty::Size,
         "receivedAt" => EmailProperty::ReceivedAt,
+        // CUSTOM SENDMUX CHANGES START - Parse the delivery origin property in Email/get.
+        "x:qubricsDeliveryQueueId" => EmailProperty::QubricsDeliveryQueueId,
+        // CUSTOM SENDMUX CHANGES END
         "name" => EmailProperty::Name,
         "email" => EmailProperty::Email,
         "addresses" => EmailProperty::Addresses,

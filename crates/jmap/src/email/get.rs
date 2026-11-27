@@ -133,7 +133,15 @@ impl EmailGet for Server {
             max_bytes: request.arguments.max_body_value_bytes.unwrap_or(0),
         };
         let mut needs_metadata = false;
+        // CUSTOM SENDMUX CHANGES START - Read delivery origin only when requested.
+        let needs_delivery_queue_id = properties.contains(&EmailProperty::QubricsDeliveryQueueId);
+        // CUSTOM SENDMUX CHANGES END
         for property in &properties {
+            // CUSTOM SENDMUX CHANGES START - Delivery origin has its own bounded read.
+            if *property == EmailProperty::QubricsDeliveryQueueId {
+                continue;
+            }
+            // CUSTOM SENDMUX CHANGES END
             let is_cached = matches!(
                 property,
                 EmailProperty::Id
@@ -225,7 +233,31 @@ impl EmailGet for Server {
             MetadataForm::Structure
         };
         let mut batch = DocumentBatch::new(MAX_BATCH_BYTES);
+        // CUSTOM SENDMUX CHANGES START - Reuse a bounded batch for optional origin reads.
+        let mut delivery_queue_ids = DocumentBatch::new(MAX_BATCH_BYTES);
+        // CUSTOM SENDMUX CHANGES END
         for chunk in ids.chunks(MAX_BATCH_DOCUMENTS) {
+            // CUSTOM SENDMUX CHANGES START - Fetch origin only for messages the caller can read.
+            if needs_delivery_queue_id {
+                delivery_queue_ids.reset();
+                for id in chunk {
+                    if cache
+                        .email_by_jmap_id(*id)
+                        .is_some_and(|data| access.allows(data))
+                    {
+                        delivery_queue_ids.request(id.document_id());
+                    }
+                }
+                self.read_archive_batch(
+                    account_id,
+                    Collection::Email,
+                    types::field::EmailField::DeliveryQueueId.into(),
+                    &mut delivery_queue_ids,
+                )
+                .await
+                .caused_by(trc::location!())?;
+            }
+            // CUSTOM SENDMUX CHANGES END
             batch.reset();
             if needs_metadata {
                 for id in chunk {
@@ -373,6 +405,21 @@ impl EmailGet for Server {
                                     )),
                                 );
                             }
+                            // CUSTOM SENDMUX CHANGES START - Preserve full queue ID precision on the wire.
+                            EmailProperty::QubricsDeliveryQueueId => {
+                                let queue_id = delivery_queue_ids
+                                    .get(id.document_id())
+                                    .map(|archive| archive.unarchive::<u64>())
+                                    .transpose()
+                                    .caused_by(trc::location!())?;
+                                email.insert_unchecked(
+                                    EmailProperty::QubricsDeliveryQueueId,
+                                    queue_id.map_or(Value::Null, |id| {
+                                        Value::Str(id.to_native().to_string().into())
+                                    }),
+                                );
+                            }
+                            // CUSTOM SENDMUX CHANGES END
                             EmailProperty::HasAttachment => {
                                 email.insert_unchecked(
                                     EmailProperty::HasAttachment,

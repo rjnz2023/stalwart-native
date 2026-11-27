@@ -54,12 +54,13 @@ impl MessageWrapper {
         // Deliver message
         let delivery_result = server
             .deliver_message(IngestMessage {
-                // CUSTOM SENDMUX CHANGES START - Count mail received on an SMTP session.
-                from_smtp_queue: self.message.flags
+                // CUSTOM SENDMUX CHANGES START - Mark and count mail received on an SMTP session.
+                received_queue_id: (self.message.flags
                     & (FROM_AUTHENTICATED
                         | crate::queue::FROM_UNAUTHENTICATED
                         | FROM_UNAUTHENTICATED_DMARC)
-                    != 0,
+                    != 0)
+                    .then_some(self.queue_id),
                 // CUSTOM SENDMUX CHANGES END
                 sender_address: self.message.return_path.to_string(),
                 sender_authentication: if self.message.flags & FROM_AUTHENTICATED != 0 {
