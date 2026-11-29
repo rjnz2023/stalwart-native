@@ -1,0 +1,33 @@
+# CUSTOM SENDMUX CHANGES START - Test the community metrics on the private fork.
+name: Qubrics queue metrics
+
+on:
+  pull_request:
+    branches: [qubrics-v1]
+    paths:
+      - ".github/workflows/qubrics-queue-metrics-ci.yml"
+      - "Cargo.lock"
+      - "crates/http/**"
+      - "crates/smtp/src/queue/**"
+      - "crates/store/**"
+
+permissions:
+  contents: read
+
+jobs:
+  metrics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_TEST_INCREMENTAL: "false"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.98.0 --profile minimal --component rustfmt --no-self-update
+      - run: cargo +1.98.0 fmt --manifest-path crates/http/Cargo.toml -- --check
+      - run: cargo +1.98.0 test --locked -p http@1.2.1 queue_metrics_report_depth_age_and_saturation
+      - run: cargo +1.98.0 check --locked -p stalwart --no-default-features --features "postgres s3 redis"
+# CUSTOM SENDMUX CHANGES END

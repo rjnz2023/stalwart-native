@@ -12,6 +12,10 @@ pub mod auth;
 pub mod branding;
 pub mod form;
 mod legacy_rsvp;
+// CUSTOM SENDMUX CHANGES START - Observe queue pressure in the community build.
+#[cfg(not(feature = "enterprise"))]
+mod queue_metrics;
+// CUSTOM SENDMUX CHANGES END
 pub mod request;
 mod stream;
 

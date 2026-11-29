@@ -847,9 +847,23 @@ impl ParseHttp for Server {
                                 .get(header::ACCEPT)
                                 .map(|value| value.as_bytes()),
                         );
+                        // CUSTOM SENDMUX CHANGES START - Add community queue metrics to the scrape.
+                        let body = self.export_prometheus_metrics(prometheus, format);
+                        #[cfg(not(feature = "enterprise"))]
+                        let body = {
+                            let mut body = body;
+                            crate::queue_metrics::append_queue_metrics(
+                                &mut body,
+                                self.store(),
+                                store::write::now(),
+                            )
+                            .await;
+                            body
+                        };
                         return Ok(HttpResponse::new(StatusCode::OK)
                             .with_content_type(format.content_type())
-                            .with_binary_body(self.export_prometheus_metrics(prometheus, format)));
+                            .with_binary_body(body));
+                        // CUSTOM SENDMUX CHANGES END
                     }
                 }
                 "otel" => {
