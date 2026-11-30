@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   metrics:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER || 'ubicloud-standard-2' }}
     timeout-minutes: 20
     env:
       CARGO_PROFILE_TEST_DEBUG: "0"

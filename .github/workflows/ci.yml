@@ -11,8 +11,20 @@ on:
         required: false
         default: false
         type: boolean
+      # CUSTOM SENDMUX CHANGES START - Build hosted platforms only on explicit request.
+      Windows:
+        description: Build Windows artifacts
+        type: boolean
+        default: false
+      MacOS:
+        description: Build macOS artifacts
+        type: boolean
+        default: false
+      # CUSTOM SENDMUX CHANGES END
   push:
-    tags: ["v*.*.*"]
+    # CUSTOM SENDMUX CHANGES START - Limit automatic builds to private Qubrics release tags.
+    tags: ["v[0-9]+.[0-9]+.[0-9]+-qubrics.[0-9]+"]
+    # CUSTOM SENDMUX CHANGES END
 
 env:
   SCCACHE_GHA_ENABLED: true
@@ -35,14 +47,18 @@ jobs:
           - variant: gnu
           - variant: musl
     name: Merge image / ${{matrix.variant}}
-    runs-on: ubuntu-latest
+    # CUSTOM SENDMUX CHANGES START - Merge the Linux digests on Ubicloud.
+    runs-on: ${{ vars.RUNNER || 'ubicloud-standard-2' }}
+    # CUSTOM SENDMUX CHANGES END
     permissions:
       id-token: write
       contents: read
       attestations: write
       packages: write
       artifact-metadata: write
-    needs: [linux, windows, freebsd]
+    # CUSTOM SENDMUX CHANGES START - Only the Linux builds produce image digests.
+    needs: [linux]
+    # CUSTOM SENDMUX CHANGES END
     if: github.event_name == 'push' || inputs.Docker
     steps:
       - name: Install Cosign
@@ -115,46 +131,48 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # CUSTOM SENDMUX CHANGES START - Use Ubicloud runners for native Linux and ARM builds.
           - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-latest
+            runner: ${{ vars.RUNNER || 'ubicloud-standard-2' }}
             platform: linux/amd64
             suffix: ""
             build_env: ""
           - target: x86_64-unknown-linux-musl
-            runner: ubuntu-latest
+            runner: ${{ vars.RUNNER || 'ubicloud-standard-2' }}
             platform: linux/amd64
             suffix: "-alpine"
             build_env: ""
           - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-24.04-arm
+            runner: ubicloud-standard-2-arm
             platform: linux/arm64
             suffix: ""
             build_env: "JEMALLOC_SYS_WITH_LG_PAGE=16 "
           - target: aarch64-unknown-linux-musl
-            runner: ubuntu-24.04-arm
+            runner: ubicloud-standard-2-arm
             platform: linux/arm64
             suffix: "-alpine"
             build_env: "JEMALLOC_SYS_WITH_LG_PAGE=16 "
           - target: armv7-unknown-linux-gnueabihf
-            runner: ubuntu-latest
+            runner: ${{ vars.RUNNER || 'ubicloud-standard-2' }}
             platform: linux/arm/v7
             suffix: ""
             build_env: "JEMALLOC_SYS_WITH_LG_PAGE=16 "
           - target: armv7-unknown-linux-musleabihf
-            runner: ubuntu-latest
+            runner: ${{ vars.RUNNER || 'ubicloud-standard-2' }}
             platform: linux/arm/v7
             suffix: "-alpine"
             build_env: "JEMALLOC_SYS_WITH_LG_PAGE=16 "
           - target: arm-unknown-linux-gnueabihf
-            runner: ubuntu-latest
+            runner: ${{ vars.RUNNER || 'ubicloud-standard-2' }}
             platform: linux/arm/v6
             suffix: ""
             build_env: ""
           - target: arm-unknown-linux-musleabihf
-            runner: ubuntu-latest
+            runner: ${{ vars.RUNNER || 'ubicloud-standard-2' }}
             platform: linux/arm/v6
             suffix: "-alpine"
             build_env: ""
+          # CUSTOM SENDMUX CHANGES END
     name: Build / ${{matrix.target}}
     runs-on: ${{matrix.runner}}
     timeout-minutes: 180
@@ -337,6 +355,9 @@ jobs:
           retention-days: 1
 
   windows:
+    # CUSTOM SENDMUX CHANGES START - Require a manual Windows build request.
+    if: github.event_name == 'workflow_dispatch' && inputs.Windows
+    # CUSTOM SENDMUX CHANGES END
     name: Build / ${{matrix.target}}
     runs-on: windows-latest
     strategy:
@@ -369,11 +390,25 @@ jobs:
           path: artifacts
 
   macos:
+<<<<<<< HEAD
     name: Dispatch macOS build
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       actions: write
+=======
+    # CUSTOM SENDMUX CHANGES START - Require a manual macOS build request.
+    if: github.event_name == 'workflow_dispatch' && inputs.MacOS
+    # CUSTOM SENDMUX CHANGES END
+    name: Build / ${{matrix.target}}
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+          # - target: x86_64-apple-darwin
+>>>>>>> 7fb924794 (ci: make Qubrics release platforms opt-in)
     steps:
       - name: Dispatch CI macOS
         env:
@@ -480,9 +515,14 @@ jobs:
       id-token: write
       contents: write
       attestations: write
-    if: github.event_name == 'push' || inputs.Release
+    # CUSTOM SENDMUX CHANGES START - Accept skipped Windows only when it was not requested.
+    if: >-
+      !cancelled() && (github.event_name == 'push' || inputs.Release) &&
+      needs.linux.result == 'success' && needs.freebsd.result == 'success' &&
+      (needs.windows.result == 'success' || (!inputs.Windows && needs.windows.result == 'skipped'))
     needs: [linux, windows, freebsd]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER || 'ubicloud-standard-2' }}
+    # CUSTOM SENDMUX CHANGES END
     steps:
       # Must run before artifacts are downloaded — checkout cleans the workspace.
       - name: Checkout (for CHANGELOG)
@@ -569,11 +609,62 @@ jobs:
           draft: ${{ startsWith(github.ref, 'refs/tags/') || null }}
           body_path: release_body.md
 
+<<<<<<< HEAD
+=======
+  release-macos:
+    name: Release / macOS
+    permissions:
+      id-token: write
+      contents: write
+      attestations: write
+    # CUSTOM SENDMUX CHANGES START - Upload only when both macOS and release are requested.
+    if: inputs.MacOS && inputs.Release
+    needs: [macos, release]
+    runs-on: ${{ vars.RUNNER || 'ubicloud-standard-2' }}
+    # CUSTOM SENDMUX CHANGES END
+    steps:
+      - name: Download Artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: archive
+          pattern: macos-artifact-*
+
+      - name: Compress
+        run: |
+          set -eux
+          cd archive
+          for dir in macos-artifact-*; do
+              target="${dir#macos-artifact-}"
+              tar -C "$dir" -czf "stalwart-${target}.tar.gz" stalwart
+          done
+
+      - name: Attest binary
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: archive/*.tar.gz
+
+      - name: Use cosign to sign existing artifacts
+        uses: sigstore/gh-action-sigstore-python@v3.5.0
+        with:
+          inputs: archive/*.tar.gz
+
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'nightly' }}
+        run: gh release upload "$TAG" archive/*.tar.gz archive/*.sigstore.json --clobber --repo "${{ github.repository }}"
+
+>>>>>>> 7fb924794 (ci: make Qubrics release platforms opt-in)
   publish:
     name: Publish release
-    needs: [linux, windows, freebsd, multiarch, release]
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
+    # CUSTOM SENDMUX CHANGES START - Wait for requested macOS assets before publishing the draft.
+    needs: [multiarch, release, release-macos]
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/') &&
+      needs.multiarch.result == 'success' && needs.release.result == 'success' &&
+      (needs.release-macos.result == 'success' || (!inputs.MacOS && needs.release-macos.result == 'skipped'))
+    runs-on: ${{ vars.RUNNER || 'ubicloud-standard-2' }}
+    # CUSTOM SENDMUX CHANGES END
     permissions:
       contents: write
     steps:
@@ -586,7 +677,9 @@ jobs:
     name: Cleanup failed release
     needs: [linux, windows, freebsd, multiarch, release]
     if: failure() && startsWith(github.ref, 'refs/tags/') && github.run_attempt >= 3
-    runs-on: ubuntu-latest
+    # CUSTOM SENDMUX CHANGES START - Execute release cleanup on Ubicloud.
+    runs-on: ${{ vars.RUNNER || 'ubicloud-standard-2' }}
+    # CUSTOM SENDMUX CHANGES END
     permissions:
       contents: write
     steps:
