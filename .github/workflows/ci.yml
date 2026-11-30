@@ -56,10 +56,13 @@ jobs:
       attestations: write
       packages: write
       artifact-metadata: write
-    # CUSTOM SENDMUX CHANGES START - Only the Linux builds produce image digests.
-    needs: [linux]
+    # CUSTOM SENDMUX CHANGES START - Preserve build gates when Windows is optional.
+    needs: [linux, windows, freebsd]
+    if: >-
+      !cancelled() && (github.event_name == 'push' || inputs.Docker) &&
+      needs.linux.result == 'success' && needs.freebsd.result == 'success' &&
+      (needs.windows.result == 'success' || (!inputs.Windows && needs.windows.result == 'skipped'))
     # CUSTOM SENDMUX CHANGES END
-    if: github.event_name == 'push' || inputs.Docker
     steps:
       - name: Install Cosign
         uses: sigstore/cosign-installer@v4.1.3
@@ -390,25 +393,13 @@ jobs:
           path: artifacts
 
   macos:
-<<<<<<< HEAD
     name: Dispatch macOS build
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-=======
     # CUSTOM SENDMUX CHANGES START - Require a manual macOS build request.
     if: github.event_name == 'workflow_dispatch' && inputs.MacOS
     # CUSTOM SENDMUX CHANGES END
-    name: Build / ${{matrix.target}}
-    runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-          # - target: x86_64-apple-darwin
->>>>>>> 7fb924794 (ci: make Qubrics release platforms opt-in)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
     steps:
       - name: Dispatch CI macOS
         env:
@@ -609,60 +600,13 @@ jobs:
           draft: ${{ startsWith(github.ref, 'refs/tags/') || null }}
           body_path: release_body.md
 
-<<<<<<< HEAD
-=======
-  release-macos:
-    name: Release / macOS
-    permissions:
-      id-token: write
-      contents: write
-      attestations: write
-    # CUSTOM SENDMUX CHANGES START - Upload only when both macOS and release are requested.
-    if: inputs.MacOS && inputs.Release
-    needs: [macos, release]
-    runs-on: ${{ vars.RUNNER || 'ubicloud-standard-2' }}
-    # CUSTOM SENDMUX CHANGES END
-    steps:
-      - name: Download Artifacts
-        uses: actions/download-artifact@v8
-        with:
-          path: archive
-          pattern: macos-artifact-*
-
-      - name: Compress
-        run: |
-          set -eux
-          cd archive
-          for dir in macos-artifact-*; do
-              target="${dir#macos-artifact-}"
-              tar -C "$dir" -czf "stalwart-${target}.tar.gz" stalwart
-          done
-
-      - name: Attest binary
-        uses: actions/attest-build-provenance@v4
-        with:
-          subject-path: archive/*.tar.gz
-
-      - name: Use cosign to sign existing artifacts
-        uses: sigstore/gh-action-sigstore-python@v3.5.0
-        with:
-          inputs: archive/*.tar.gz
-
-      - name: Upload to release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'nightly' }}
-        run: gh release upload "$TAG" archive/*.tar.gz archive/*.sigstore.json --clobber --repo "${{ github.repository }}"
-
->>>>>>> 7fb924794 (ci: make Qubrics release platforms opt-in)
   publish:
     name: Publish release
-    # CUSTOM SENDMUX CHANGES START - Wait for requested macOS assets before publishing the draft.
-    needs: [multiarch, release, release-macos]
+    # CUSTOM SENDMUX CHANGES START - Publish only after the requested builds and draft release succeed; ci-macos.yml uploads macOS assets on its own.
+    needs: [multiarch, release]
     if: >-
       !cancelled() && startsWith(github.ref, 'refs/tags/') &&
-      needs.multiarch.result == 'success' && needs.release.result == 'success' &&
-      (needs.release-macos.result == 'success' || (!inputs.MacOS && needs.release-macos.result == 'skipped'))
+      needs.multiarch.result == 'success' && needs.release.result == 'success'
     runs-on: ${{ vars.RUNNER || 'ubicloud-standard-2' }}
     # CUSTOM SENDMUX CHANGES END
     permissions:
@@ -676,8 +620,8 @@ jobs:
   cleanup:
     name: Cleanup failed release
     needs: [linux, windows, freebsd, multiarch, release]
-    if: failure() && startsWith(github.ref, 'refs/tags/') && github.run_attempt >= 3
-    # CUSTOM SENDMUX CHANGES START - Execute release cleanup on Ubicloud.
+    # CUSTOM SENDMUX CHANGES START - A manual dispatch must preserve its input tag.
+    if: failure() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && github.run_attempt >= 3
     runs-on: ${{ vars.RUNNER || 'ubicloud-standard-2' }}
     # CUSTOM SENDMUX CHANGES END
     permissions:
