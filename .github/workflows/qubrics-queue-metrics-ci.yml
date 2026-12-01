@@ -7,6 +7,7 @@ on:
     paths:
       - ".github/workflows/qubrics-queue-metrics-ci.yml"
       - "Cargo.lock"
+      - "crates/common/src/manager/defaults.rs"
       - "crates/http/**"
       - "crates/smtp/src/queue/**"
       - "crates/store/**"
@@ -29,5 +30,6 @@ jobs:
       - run: rustup toolchain install 1.98.0 --profile minimal --component rustfmt --no-self-update
       - run: cargo +1.98.0 fmt --manifest-path crates/http/Cargo.toml -- --check
       - run: cargo +1.98.0 test --locked -p http@1.2.1 queue_metrics_report_depth_age_and_saturation
+      - run: cargo +1.98.0 test --locked -p common@1.2.1 bootstrap_disables_reports_and_preserves_existing_settings
       - run: cargo +1.98.0 check --locked -p stalwart --no-default-features --features "postgres s3 redis"
 # CUSTOM SENDMUX CHANGES END

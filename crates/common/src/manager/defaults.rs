@@ -62,9 +62,11 @@ async fn insert_safe_defaults(bp: &mut Bootstrap) -> trc::Result<()> {
                     description: "Stalwart Web Interface".to_string(),
                     enable: true,
                     #[cfg(not(feature = "dev_mode"))]
+                    // CUSTOM SENDMUX CHANGES START - Pin fresh installations to an explicit WebUI release.
                     resource_url:
-                        "https://github.com/stalwartlabs/webui/releases/download/v2/webui.zip"
+                        "https://github.com/stalwartlabs/webui/releases/download/v2.1.1/webui.zip"
                             .into(),
+                    // CUSTOM SENDMUX CHANGES END
                     #[cfg(feature = "dev_mode")]
                     resource_url: "file://../webui/.ignore/webui.zip".into(),
                     url_prefix: Map::new(vec!["/admin".into(), "/account".into()]),
@@ -74,6 +76,57 @@ async fn insert_safe_defaults(bp: &mut Bootstrap) -> trc::Result<()> {
             ))
             .await?;
     }
+
+    // CUSTOM SENDMUX CHANGES START - Disable automatic outbound MTA reports on fresh registries.
+    let disabled = Expression {
+        else_: "disable".into(),
+        ..Default::default()
+    };
+    let off = Expression {
+        else_: "false".into(),
+        ..Default::default()
+    };
+    let reporting_defaults: [Object; 5] = [
+        DmarcReportSettings {
+            aggregate_send_frequency: disabled.clone(),
+            failure_send_frequency: off.clone(),
+            ..Default::default()
+        }
+        .into(),
+        TlsReportSettings {
+            send_frequency: disabled,
+            ..Default::default()
+        }
+        .into(),
+        DkimReportSettings {
+            send_frequency: off.clone(),
+            ..Default::default()
+        }
+        .into(),
+        SpfReportSettings {
+            send_frequency: off,
+            ..Default::default()
+        }
+        .into(),
+        ReportSettings {
+            inbound_report_forwarding: false,
+            ..Default::default()
+        }
+        .into(),
+    ];
+    for object in reporting_defaults {
+        let id = object.object_type().singleton();
+        if bp.registry.get(id).await?.is_some() {
+            continue;
+        }
+        match bp.registry.insert_singleton_if_absent(&object).await {
+            Ok(RegistryWriteResult::Success(_)) => {}
+            Err(error) if error.is_assertion_failure() => {}
+            Ok(result) => bp.build_error(id, format!("Failed to seed reporting default: {result}")),
+            Err(error) => return Err(error),
+        }
+    }
+    // CUSTOM SENDMUX CHANGES END
 
     if is_bootstrap_mode {
         #[cfg(not(any(feature = "dev_mode", stalwart_tests)))]
@@ -582,6 +635,73 @@ async fn insert_safe_defaults(bp: &mut Bootstrap) -> trc::Result<()> {
 }
 
 const V1_0_0_LAST_PERMISSION: Permission = Permission::SysWebHookQuery;
+
+// CUSTOM SENDMUX CHANGES START - Test report defaults through the bootstrap registry.
+#[cfg(test)]
+mod reporting_tests {
+    use super::*;
+    use store::RegistryStore;
+
+    #[tokio::test]
+    async fn bootstrap_disables_reports_and_preserves_existing_settings() {
+        let config_path = std::env::temp_dir().join(format!(
+            "stalwart-reporting-test-{:x}.json",
+            store::rand::random::<u128>()
+        ));
+        let registry = RegistryStore::init(config_path, false).await.unwrap();
+        let mut bootstrap = Bootstrap::new_uninitialized(registry);
+
+        insert_safe_defaults(&mut bootstrap).await.unwrap();
+
+        let disabled = Expression {
+            else_: "disable".into(),
+            ..Default::default()
+        };
+        let off = Expression {
+            else_: "false".into(),
+            ..Default::default()
+        };
+        let dmarc = bootstrap.setting::<DmarcReportSettings>().await.unwrap();
+        let tls = bootstrap.setting::<TlsReportSettings>().await.unwrap();
+        let dkim = bootstrap.setting::<DkimReportSettings>().await.unwrap();
+        let spf = bootstrap.setting::<SpfReportSettings>().await.unwrap();
+        assert_eq!(dmarc.aggregate_send_frequency, disabled);
+        assert_eq!(dmarc.failure_send_frequency, off);
+        assert_eq!(tls.send_frequency, disabled);
+        assert_eq!(dkim.send_frequency, off);
+        assert_eq!(spf.send_frequency, off);
+
+        let id = ObjectType::ReportSettings.singleton();
+        let previous = bootstrap.registry.get(id).await.unwrap().unwrap();
+        let settings = ReportSettings::from(previous.clone());
+        assert!(!settings.inbound_report_forwarding);
+        let mut updated: Object = ReportSettings {
+            inbound_report_forwarding: true,
+            ..settings
+        }
+        .into();
+        updated.revision = previous.revision;
+        assert!(matches!(
+            bootstrap
+                .registry
+                .write(RegistryWrite::update(id.id(), &updated, &previous))
+                .await
+                .unwrap(),
+            RegistryWriteResult::Success(_)
+        ));
+
+        let error = bootstrap
+            .registry
+            .insert_singleton_if_absent(&previous)
+            .await
+            .unwrap_err();
+        assert!(error.is_assertion_failure());
+        insert_safe_defaults(&mut bootstrap).await.unwrap();
+        let settings = bootstrap.setting::<ReportSettings>().await.unwrap();
+        assert!(settings.inbound_report_forwarding);
+    }
+}
+// CUSTOM SENDMUX CHANGES END
 
 async fn update_role_permissions(bp: &mut Bootstrap) -> trc::Result<()> {
     let authentication = bp.setting::<Authentication>().await?;

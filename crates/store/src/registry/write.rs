@@ -90,7 +90,29 @@ pub enum RegistryWrite<'x> {
 }
 
 impl RegistryStore {
+    // CUSTOM SENDMUX CHANGES START - Add an atomic absent-only write for bootstrap settings.
     pub async fn write(&self, write: RegistryWrite<'_>) -> trc::Result<RegistryWriteResult> {
+        self.write_with_insert_policy(write, false).await
+    }
+
+    pub async fn insert_singleton_if_absent(
+        &self,
+        object: &Object,
+    ) -> trc::Result<RegistryWriteResult> {
+        if object.flags() & (OBJ_ACCOUNT_SINGLETON | OBJ_NOT_STORED) != OBJ_SINGLETON {
+            return Ok(RegistryWriteResult::NotSupported);
+        }
+
+        self.write_with_insert_policy(RegistryWrite::insert(object), true)
+            .await
+    }
+
+    async fn write_with_insert_policy(
+        &self,
+        write: RegistryWrite<'_>,
+        if_absent: bool,
+    ) -> trc::Result<RegistryWriteResult> {
+        // CUSTOM SENDMUX CHANGES END
         let mut set_index = IndexBuilder::default();
         let mut clear_index = IndexBuilder::default();
 
@@ -132,7 +154,16 @@ impl RegistryStore {
                     id.id()
                 } else if object_flags & OBJ_SINGLETON != 0 {
                     write_id = false;
-                    Id::singleton().id()
+                    // CUSTOM SENDMUX CHANGES START - Check absence in the same batch as the write.
+                    let item_id = Id::singleton().id();
+                    if if_absent {
+                        batch.assert_value(
+                            ValueClass::Registry(RegistryClass::Item { object_id, item_id }),
+                            AssertValue::None,
+                        );
+                    }
+                    item_id
+                    // CUSTOM SENDMUX CHANGES END
                 } else if object_flags & OBJ_SEQ_ID != 0 {
                     generate_id = true;
                     u64::MAX
