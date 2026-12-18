@@ -245,6 +245,10 @@ impl<T: SessionStream> Session<T> {
             Ok(RcptResolution::Expand(members)) => {
                 rcpt_members = Some(members);
             }
+            // CUSTOM SENDMUX CHANGES START - Split delivery: a sender allowed to relay may address an unknown recipient at a local domain; the queue route relays it out.
+            Ok(RcptResolution::UnknownRecipient)
+                if self.eval_if(&rcpt_config.relay).await.unwrap_or(false) => {}
+            // CUSTOM SENDMUX CHANGES END
             Ok(RcptResolution::UnknownRecipient) => {
                 trc::event!(
                     Smtp(SmtpEvent::MailboxDoesNotExist),
