@@ -102,7 +102,10 @@ impl EmailSet for Server {
         let draft_operation = request.arguments.sendmux_draft.take();
         if let Some(operation) = &draft_operation {
             draft_operation::validate(&request, access_token, operation)?;
-            if operation.action == SendmuxDraftAction::Delete {
+            if matches!(
+                operation.action,
+                SendmuxDraftAction::Delete | SendmuxDraftAction::CancelIfAbsent
+            ) {
                 let mut response =
                     SetResponse::from_request(&request, self.core.jmap.set_max_objects)?
                         .with_state(
@@ -113,8 +116,11 @@ impl EmailSet for Server {
                             )
                             .await?,
                         );
-                response.sendmux_draft =
-                    Some(draft_operation::delete(self, access_token, operation).await?);
+                response.sendmux_draft = Some(if operation.action == SendmuxDraftAction::Delete {
+                    draft_operation::delete(self, access_token, operation).await?
+                } else {
+                    draft_operation::cancel_if_absent(self, account_id, operation).await?
+                });
                 response.new_state = self
                     .get_state(account_id, SyncCollection::Email)
                     .await?

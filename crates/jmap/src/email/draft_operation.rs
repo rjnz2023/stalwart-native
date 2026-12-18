@@ -30,7 +30,9 @@ pub(super) fn validate(
     operation: &SendmuxDraftOperation,
 ) -> trc::Result<()> {
     let permission = match operation.action {
-        SendmuxDraftAction::Create => Permission::JmapEmailCreate,
+        SendmuxDraftAction::Create | SendmuxDraftAction::CancelIfAbsent => {
+            Permission::JmapEmailCreate
+        }
         SendmuxDraftAction::Get => Permission::JmapEmailGet,
         SendmuxDraftAction::Delete => Permission::JmapEmailDestroy,
     };
@@ -192,6 +194,33 @@ pub(super) async fn create(
     let email = server.email_ingest_finish(pending, &assigned_ids).await;
     server.notify_queues(queues).await;
     Ok(email)
+}
+
+// Keeps a receipt that already exists, so a draft that won stays; otherwise the
+// deleted tombstone fences any later create with the same request key.
+pub(super) async fn cancel_if_absent(
+    server: &Server,
+    account_id: u32,
+    operation: &SendmuxDraftOperation,
+) -> trc::Result<SendmuxDraftResult> {
+    let class = receipt_class(account_id, &operation.request_key);
+    for _ in 0..4 {
+        let receipt = lookup(server, account_id, operation).await?;
+        if !matches!(receipt, SendmuxDraftResult::Absent) {
+            return Ok(receipt);
+        }
+        let mut batch = BatchBuilder::new();
+        batch
+            .assert_value(account_class(account_id), AssertValue::Some)
+            .assert_value(class.clone(), AssertValue::None)
+            .set(class.clone(), operation.fingerprint.as_bytes());
+        match server.commit_batch(batch).await {
+            Ok(_) => return Ok(SendmuxDraftResult::Deleted),
+            Err(err) if err.is_assertion_failure() => continue,
+            Err(err) => return Err(err.caused_by(trc::location!())),
+        }
+    }
+    Err(trc::JmapEvent::StateMismatch.into_err())
 }
 
 pub(super) async fn delete(

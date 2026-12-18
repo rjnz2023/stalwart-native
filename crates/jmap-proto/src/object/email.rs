@@ -605,6 +605,10 @@ pub enum SendmuxDraftAction {
     Create,
     Get,
     Delete,
+    // CUSTOM SENDMUX CHANGES START - Fence a stale creator without deleting a draft that already won.
+    #[serde(rename = "cancel_if_absent")]
+    CancelIfAbsent,
+    // CUSTOM SENDMUX CHANGES END
 }
 
 #[derive(Debug, Clone, Serialize)]
