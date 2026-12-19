@@ -12,9 +12,13 @@ use reqwest::{
 use std::{
     fmt::{self, Display},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs},
-    sync::Arc,
+    // CUSTOM SENDMUX CHANGES START - Private push origin (qubrics#2295).
+    sync::{Arc, LazyLock},
+    // CUSTOM SENDMUX CHANGES END
 };
-use url::Host;
+// CUSTOM SENDMUX CHANGES START - Private push origin (qubrics#2295).
+use url::{Host, Origin};
+// CUSTOM SENDMUX CHANGES END
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutboundPolicy {
@@ -33,7 +37,41 @@ pub enum OutboundAccess {
 pub struct TrustedDestinations {
     networks: Vec<IpNetwork>,
     hosts: Vec<Box<str>>,
+    // CUSTOM SENDMUX CHANGES START - Exact origins for the private push origin (qubrics#2295).
+    origins: Vec<Origin>,
+    // CUSTOM SENDMUX CHANGES END
 }
+
+// CUSTOM SENDMUX CHANGES START - One configured private push origin (qubrics#2295).
+pub const PUSH_PRIVATE_ORIGIN_ENV: &str = "QUBRICS_PUSH_PRIVATE_ORIGIN";
+
+/// Push URLs may reach the origin in `QUBRICS_PUSH_PRIVATE_ORIGIN` exactly
+/// (scheme, host and port); every other URL keeps `PublicOnly`.
+pub fn push_access() -> &'static OutboundAccess {
+    static ACCESS: LazyLock<OutboundAccess> = LazyLock::new(|| {
+        let origin = std::env::var(PUSH_PRIVATE_ORIGIN_ENV).ok();
+        let access = push_access_for(origin.as_deref());
+        if origin.is_some_and(|origin| !origin.is_empty())
+            && matches!(access, OutboundAccess::Policy(_))
+        {
+            trc::event!(
+                Http(trc::HttpEvent::Error),
+                Details =
+                    "Ignoring invalid QUBRICS_PUSH_PRIVATE_ORIGIN, expected scheme://host:port",
+            );
+        }
+        access
+    });
+    &ACCESS
+}
+
+pub fn push_access_for(origin: Option<&str>) -> OutboundAccess {
+    origin.and_then(TrustedDestinations::from_origin).map_or(
+        OutboundAccess::Policy(OutboundPolicy::PublicOnly),
+        |trusted| OutboundAccess::Listed(Arc::new(trusted)),
+    )
+}
+// CUSTOM SENDMUX CHANGES END
 
 #[derive(Debug, Clone, Copy)]
 pub enum OutboundTarget<'x> {
@@ -225,7 +263,9 @@ impl TrustedDestinations {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.networks.is_empty() && self.hosts.is_empty()
+        // CUSTOM SENDMUX CHANGES START - Exact origins for the private push origin (qubrics#2295).
+        self.networks.is_empty() && self.hosts.is_empty() && self.origins.is_empty()
+        // CUSTOM SENDMUX CHANGES END
     }
 
     // SPDX-SnippetBegin
@@ -269,14 +309,46 @@ impl TrustedDestinations {
         }
     }
 
+    // CUSTOM SENDMUX CHANGES START - Exact origins for the private push origin (qubrics#2295).
     fn contains_url(&self, url: &Url) -> bool {
-        match url.host() {
+        let is_listed_host = match url.host() {
             Some(Host::Domain(domain)) => self.contains_host(domain),
             Some(Host::Ipv4(ip)) => self.contains_ip(IpAddr::V4(ip)),
             Some(Host::Ipv6(ip)) => self.contains_ip(IpAddr::V6(ip)),
             None => false,
-        }
+        };
+        is_listed_host || self.contains_origin(url)
     }
+
+    fn from_origin(origin: &str) -> Option<Self> {
+        let url = Url::parse(origin.trim()).ok()?;
+        (matches!(url.scheme(), "http" | "https")
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none())
+        .then(|| TrustedDestinations {
+            origins: vec![url.origin()],
+            ..Default::default()
+        })
+    }
+
+    fn contains_origin(&self, url: &Url) -> bool {
+        url.username().is_empty()
+            && url.password().is_none()
+            && self.origins.contains(&url.origin())
+    }
+
+    fn resolves_privately(&self, host: &str) -> bool {
+        let host = host.trim_end_matches('.');
+        self.contains_host(host)
+            || self.origins.iter().any(|origin| {
+                matches!(origin, Origin::Tuple(_, Host::Domain(domain), _) if host.eq_ignore_ascii_case(domain))
+            })
+    }
+    // CUSTOM SENDMUX CHANGES END
 
     fn contains_ip(&self, ip: IpAddr) -> bool {
         self.networks.iter().any(|network| network.contains(ip))
@@ -496,7 +568,9 @@ impl Resolve for PublicResolver {
         let is_listed = self
             .0
             .as_ref()
-            .is_some_and(|trusted| trusted.contains_host(name.as_str()));
+            // CUSTOM SENDMUX CHANGES START - Resolve the private push origin's host (qubrics#2295).
+            .is_some_and(|trusted| trusted.resolves_privately(name.as_str()));
+        // CUSTOM SENDMUX CHANGES END
         Box::pin(async move {
             let mut addrs =
                 tokio::task::spawn_blocking(move || (name.as_str(), 0).to_socket_addrs())
@@ -675,3 +749,88 @@ fn is_global_ipv6(ip: &Ipv6Addr) -> bool {
 #[rustfmt::skip]
 #[path = "../../../../stalwart-tests/unit/utils/src/outbound/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod push_private_origin_tests {
+    use super::*;
+
+    const ORIGIN: &str = "http://qubrics-app.flycast:3000";
+
+    #[test]
+    fn configured_private_origin_is_accepted() {
+        let access = push_access_for(Some(ORIGIN));
+        assert!(
+            access
+                .parse_url("http://qubrics-app.flycast:3000/api/internal/push?x=1")
+                .is_ok()
+        );
+        assert!(access.parse_url("HTTP://Qubrics-App.flycast:3000/").is_ok());
+    }
+
+    #[test]
+    fn other_private_urls_are_refused() {
+        let access = push_access_for(Some(ORIGIN));
+        for (url, error) in [
+            (
+                "http://qubrics-app.flycast:3001/push",
+                OutboundError::InsecureScheme,
+            ),
+            (
+                "http://qubrics-app.flycast/push",
+                OutboundError::InsecureScheme,
+            ),
+            (
+                "https://qubrics-app.flycast:3000/push",
+                OutboundError::NonPublicHost,
+            ),
+            (
+                "https://other-app.flycast:3000/push",
+                OutboundError::NonPublicHost,
+            ),
+            (
+                "https://127.0.0.1:3000/push",
+                OutboundError::NonPublicAddress,
+            ),
+            (
+                "http://user:secret@qubrics-app.flycast:3000/push",
+                OutboundError::InsecureScheme,
+            ),
+            (
+                "https://user:secret@qubrics-app.flycast:3000/push",
+                OutboundError::Credentials,
+            ),
+        ] {
+            assert_eq!(access.parse_url(url).err(), Some(error), "{url}");
+        }
+    }
+
+    #[test]
+    fn public_only_rule_still_applies_elsewhere() {
+        let access = push_access_for(Some(ORIGIN));
+        assert_eq!(
+            access.parse_url("http://example.com/push").err(),
+            Some(OutboundError::InsecureScheme)
+        );
+        assert!(access.parse_url("https://example.com/push").is_ok());
+    }
+
+    #[test]
+    fn unset_or_invalid_origin_keeps_public_only() {
+        for origin in [
+            None,
+            Some(""),
+            Some("qubrics-app.flycast:3000"),
+            Some("http://qubrics-app.flycast:3000/path"),
+            Some("http://qubrics-app.flycast:3000/?q=1"),
+            Some("http://user@qubrics-app.flycast:3000"),
+            Some("ftp://qubrics-app.flycast:3000"),
+        ] {
+            assert!(
+                push_access_for(origin)
+                    .parse_url("http://qubrics-app.flycast:3000/push")
+                    .is_err(),
+                "{origin:?} must not open the private origin"
+            );
+        }
+    }
+}

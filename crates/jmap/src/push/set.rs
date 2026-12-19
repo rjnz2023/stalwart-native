@@ -37,7 +37,9 @@ use trc::{AddContext, ServerEvent};
 use types::{collection::Collection, field::PrincipalField, id::Id};
 use utils::{
     map::bitmap::Bitmap,
-    outbound::{OutboundError, OutboundPolicy},
+    // CUSTOM SENDMUX CHANGES START - Accept the configured private push origin (qubrics#2295).
+    outbound::{OutboundError, push_access},
+    // CUSTOM SENDMUX CHANGES END
 };
 
 const EXPIRES_MAX: i64 = 7 * 24 * 3600; // 7 days
@@ -424,7 +426,9 @@ fn validate_push_value(
 }
 
 fn validate_push_url(url: &str) -> Result<(), OutboundError> {
-    OutboundPolicy::PublicOnly.parse_url(url).map(|_| ())
+    // CUSTOM SENDMUX CHANGES START - Accept the configured private push origin (qubrics#2295).
+    push_access().parse_url(url).map(|_| ())
+    // CUSTOM SENDMUX CHANGES END
 }
 
 fn parse_email_push(

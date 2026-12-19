@@ -30,9 +30,12 @@ use tokio::sync::mpsc;
 use trc::PushSubscriptionEvent;
 use types::id::Id;
 use utils::{
-    HttpLimitResponse, error_chain,
+    HttpLimitResponse,
+    error_chain,
     map::vec_map::VecMap,
-    outbound::{OutboundClient, OutboundPolicy, Redirects},
+    // CUSTOM SENDMUX CHANGES START - Reach the configured private push origin (qubrics#2295).
+    outbound::{OutboundClient, Redirects, push_access},
+    // CUSTOM SENDMUX CHANGES END
 };
 
 const MAX_ERROR_RESPONSE_LEN: usize = 1024;
@@ -283,7 +286,9 @@ async fn post_object(
 pub(crate) fn build_push_client() -> OutboundClient {
     OutboundClient::new(
         utils::http::http_client_builder(cfg!(stalwart_tests)),
-        OutboundPolicy::PublicOnly,
+        // CUSTOM SENDMUX CHANGES START - Reach the configured private push origin (qubrics#2295).
+        push_access().clone(),
+        // CUSTOM SENDMUX CHANGES END
         Redirects::SameOrganization(MAX_REDIRECTS),
     )
 }
